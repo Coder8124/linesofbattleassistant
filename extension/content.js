@@ -63,6 +63,9 @@ chrome.runtime.onMessage.addListener((msg) => {
   if (msg.type === 'READ_GAME_CONTEXT') {
     readGameContext();
   }
+  if (msg.type === 'READ_GAME') {
+    readGameObject();
+  }
 });
 
 // ── Polling loop ────────────────────────────────────────────────────────────
@@ -309,6 +312,19 @@ async function inspectPageGlobals() {
 
 async function readGameStateFromPage(path) {
   return execInMainWorld('EXEC_READ_PATH', { path });
+}
+
+async function readGameObject() {
+  log('Reading game object…');
+  const result = await new Promise((resolve) => {
+    chrome.runtime.sendMessage({ type: 'READ_GAME' }, (resp) => resolve(resp?.result ?? null));
+  });
+  if (!result) { log('Read failed'); return; }
+  console.log('[LoBBot] Game object:', result);
+  const lines = Object.entries(result).map(([k, v]) =>
+    `${k}: ${typeof v === 'object' ? JSON.stringify(v).slice(0, 150) : String(v).slice(0, 150)}`
+  );
+  showInspectResults(lines);
 }
 
 async function readGameContext() {

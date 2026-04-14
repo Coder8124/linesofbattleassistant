@@ -41,6 +41,16 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     return true;
   }
 
+  if (msg.type === 'READ_GAME') {
+    const tabId = sender.tab?.id;
+    if (!tabId) { sendResponse({ error: 'no tab' }); return true; }
+    chrome.scripting.executeScript({
+      target: { tabId }, world: 'MAIN', func: _mainWorldReadGame,
+    }).then(r => sendResponse({ result: r[0]?.result ?? null }))
+      .catch(e => sendResponse({ error: e.message }));
+    return true;
+  }
+
   if (msg.type === 'READ_GAME_CONTEXT') {
     const tabId = sender.tab?.id;
     if (!tabId) { sendResponse({ error: 'no tab' }); return true; }
@@ -264,6 +274,64 @@ function _mainWorldReadGameContext() {
     }
   } catch(e) { out.error = e.message; }
 
+  return out;
+}
+
+// Runs in the page's MAIN world — reads gameContext.game structure
+function _mainWorldReadGame() {
+  const out = {};
+  try {
+    const root = document.getElementById('root');
+    const fiberKey = Object.keys(root).find(k => k.startsWith('__reactContainer$') || k.startsWith('__reactFiber$'));
+    if (!fiberKey) return { error: 'no fiber' };
+
+    // Walk to find gameContext
+    let fiber = root[fiberKey];
+    let gc = null;
+    let depth = 0;
+    while (fiber && depth < 500) {
+      try {
+        let s = fiber.memoizedState;
+        while (s) {
+          const mv = s.memoizedState ?? s.queue?.lastRenderedState;
+          if (mv && typeof mv === 'object' && mv.gameContext) { gc = mv.gameContext; break; }
+          s = s.next;
+        }
+        if (gc) break;
+      } catch(e) {}
+      if (fiber.child) fiber = fiber.child;
+      else { while (fiber) { if (fiber.sibling) { fiber = fiber.sibling; break; } fiber = fiber.return; } }
+      depth++;
+    }
+
+    if (!gc) return { error: 'gameContext not found' };
+
+    out.game_keys = Object.keys(gc.game ?? {}).slice(0, 60);
+    out.gameProxy_keys = Object.keys(gc.gameProxy ?? {}).slice(0, 60);
+
+    // Try to find units
+    const game = gc.game;
+    for (const k of Object.keys(game ?? {})) {
+      try {
+        const v = game[k];
+        if (Array.isArray(v) && v.length > 0 && typeof v[0] === 'object') {
+          out['game.' + k] = `Array(${v.length}) first=${JSON.stringify(Object.keys(v[0]??{})).slice(0,100)}`;
+        } else if (v && typeof v === 'object' && !Array.isArray(v)) {
+          const subkeys = Object.keys(v).slice(0, 20);
+          out['game.' + k] = '{' + subkeys.join(', ') + '}';
+        }
+      } catch(e) {}
+    }
+
+    // Try orderMaker
+    const om = gc.orderMaker;
+    if (om) out.orderMaker_keys = Object.keys(om).slice(0, 30);
+
+    // Try entitySelector
+    const es = gc.entitySelector;
+    if (es) out.entitySelector_keys = Object.keys(es).slice(0, 30);
+
+  } catch(e) { out.error = e.message; }
   return out;
 }
 
