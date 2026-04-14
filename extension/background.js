@@ -345,77 +345,72 @@ function _mainWorldReadGame() {
   return out;
 }
 
-// Helper — walks React fiber to find gameContext
-function _findGameContext(root) {
-  const fiberKey = Object.keys(root).find(k => k.startsWith('__reactContainer$') || k.startsWith('__reactFiber$'));
-  if (!fiberKey) return null;
-  let fiber = root[fiberKey], depth = 0;
-  while (fiber && depth < 500) {
-    try {
-      let s = fiber.memoizedState;
-      while (s) {
-        const mv = s.memoizedState ?? s.queue?.lastRenderedState;
-        if (mv && typeof mv === 'object' && mv.gameContext) return mv.gameContext;
-        s = s.next;
-      }
-    } catch(e) {}
-    if (fiber.child) fiber = fiber.child;
-    else { while (fiber) { if (fiber.sibling) { fiber = fiber.sibling; break; } fiber = fiber.return; } }
-    depth++;
-  }
-  return null;
-}
-
-// Runs in the page's MAIN world — reads the live game state for the server
+// Runs in the page's MAIN world — fully self-contained, no external deps
 function _mainWorldGetLiveState() {
+  // Walk React fiber tree from root, call visitFn on each fiber node
+  function walkFiber(root, visitFn, maxDepth) {
+    const fiberKey = Object.keys(root).find(k =>
+      k.startsWith('__reactContainer$') || k.startsWith('__reactFiber$'));
+    if (!fiberKey) return;
+    const seen = new Set();
+    let fiber = root[fiberKey];
+    let depth = 0;
+    while (fiber && depth < maxDepth) {
+      if (seen.has(fiber)) break;
+      seen.add(fiber);
+      visitFn(fiber, depth);
+      if (fiber.child) { fiber = fiber.child; }
+      else {
+        while (fiber) {
+          if (fiber.sibling) { fiber = fiber.sibling; break; }
+          fiber = fiber.return;
+          if (fiber && seen.has(fiber)) { fiber = null; break; }
+        }
+      }
+      depth++;
+    }
+  }
+
   try {
-    const gc = _findGameContext(document.getElementById('root'));
-    if (!gc) return { error: 'no gameContext' };
+    const rootEl = document.getElementById('root');
+    if (!rootEl) return { error: 'no #root' };
+
+    let gc = null, turnVisible = false, turn = 0;
+
+    walkFiber(rootEl, (fiber) => {
+      try {
+        let s = fiber.memoizedState;
+        while (s) {
+          const mv = s.memoizedState ?? s.queue?.lastRenderedState;
+          if (mv && typeof mv === 'object' && !Array.isArray(mv)) {
+            if (!gc && mv.gameContext) gc = mv.gameContext;
+            if ('visible' in mv && 'turn' in mv && 'minTurn' in mv) {
+              turnVisible = mv.visible; turn = mv.turn;
+            }
+          }
+          s = s.next;
+        }
+      } catch(e) {}
+    }, 300);
+
+    if (!gc) return { error: 'gameContext not found in fiber' };
 
     const game = gc.game;
-    const state = game?.state;
-    if (!state) return { error: 'no game.state' };
+    const stateUnits = game?.state?.units;
+    if (!stateUnits) return { error: 'game.state.units missing', game_keys: Object.keys(game ?? {}) };
 
-    // Read units — state.units is likely an object keyed by unit id or an array
-    const unitsRaw = state.units;
-    const unitList = Array.isArray(unitsRaw) ? unitsRaw : Object.values(unitsRaw ?? {});
+    const unitList = Array.isArray(stateUnits) ? stateUnits : Object.values(stateUnits);
+    const myUserId = gc.gameProxy?.userId ?? null;
 
-    // Read turn/phase from React state hook
-    let turnVisible = false, turn = 0;
-    const fiberKey = Object.keys(document.getElementById('root')).find(k => k.startsWith('__reactContainer$') || k.startsWith('__reactFiber$'));
-    if (fiberKey) {
-      let f = document.getElementById('root')[fiberKey], d = 0;
-      while (f && d < 500) {
-        try {
-          let s = f.memoizedState;
-          while (s) {
-            const mv = s.memoizedState ?? s.queue?.lastRenderedState;
-            if (mv && typeof mv === 'object' && 'visible' in mv && 'turn' in mv) {
-              turnVisible = mv.visible; turn = mv.turn; break;
-            }
-            s = s.next;
-          }
-        } catch(e) {}
-        if (f.child) f = f.child;
-        else { while (f) { if (f.sibling) { f = f.sibling; break; } f = f.return; } }
-        d++;
-      }
-    }
-
-    // Try to figure out which userId is "us"
-    const myUserId = gc.gameProxy?.userId;
-
-    // Build output
-    const units = unitList.slice(0, 50).map((u, i) => ({
+    const units = unitList.slice(0, 60).map((u, i) => ({
       uid:        u.id ?? u.uid ?? i,
-      team:       u.team ?? u.teamId ?? u.playerId ?? u.player ?? null,
       userId:     u.userId ?? u.playerId ?? null,
       unit_type:  u.type ?? u.unitType ?? u.kind ?? 'unknown',
       x:          u.x ?? u.position?.x ?? null,
       y:          u.y ?? u.position?.y ?? null,
       hp:         u.hp ?? u.health ?? u.strength ?? null,
       org:        u.org ?? u.morale ?? u.cohesion ?? null,
-      is_routing: u.isRouting ?? u.routing ?? u.fleeing ?? false,
+      is_routing: !!(u.isRouting ?? u.routing ?? u.fleeing ?? false),
       angle:      u.angle ?? u.rotation ?? u.facing ?? 0,
       raw_keys:   Object.keys(u).slice(0, 30),
     }));
