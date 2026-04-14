@@ -1,0 +1,10 @@
+__pycache__/
+*.pyc
+*.pyo
+checkpoints/
+data/
+training.log
+nohup.out
+debug_turn_*.png
+calibration_screenshot.png
+.DS_Store
