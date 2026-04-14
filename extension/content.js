@@ -57,6 +57,9 @@ chrome.runtime.onMessage.addListener((msg) => {
   if (msg.type === 'INSPECT') {
     inspectPageGlobals();
   }
+  if (msg.type === 'DEEP_INSPECT') {
+    deepInspect();
+  }
 });
 
 // ── Polling loop ────────────────────────────────────────────────────────────
@@ -303,6 +306,21 @@ async function inspectPageGlobals() {
 
 async function readGameStateFromPage(path) {
   return execInMainWorld('EXEC_READ_PATH', { path });
+}
+
+async function deepInspect() {
+  log('Deep inspecting…');
+  const result = await new Promise((resolve) => {
+    chrome.runtime.sendMessage({ type: 'DEEP_INSPECT' }, (resp) => {
+      resolve(resp?.result ?? null);
+    });
+  });
+  if (!result) { log('Deep inspect failed'); return; }
+  console.log('[LoBBot] Deep inspect:', result);
+  const lines = Object.entries(result).map(([k, v]) =>
+    `${k}: ${typeof v === 'object' ? JSON.stringify(v).slice(0, 120) : String(v).slice(0, 120)}`
+  );
+  showInspectResults(lines);
 }
 
 // ── Helpers ─────────────────────────────────────────────────────────────────

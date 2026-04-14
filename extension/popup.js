@@ -7,7 +7,8 @@ let botEnabled = false;
 const toggleBtn  = document.getElementById('toggleBtn');
 const advisorBtn = document.getElementById('advisorBtn');
 const adviceBtn  = document.getElementById('adviceBtn');
-const inspectBtn = document.getElementById('inspectBtn');
+const inspectBtn     = document.getElementById('inspectBtn');
+const deepInspectBtn = document.getElementById('deepInspectBtn');
 const statusEl   = document.getElementById('status');
 
 // Check server health on popup open
@@ -42,6 +43,11 @@ adviceBtn.addEventListener('click', () => {
 inspectBtn.addEventListener('click', () => {
   sendToContent({ type: 'INSPECT' });
   statusEl.textContent = 'Scanning page globals…';
+});
+
+deepInspectBtn.addEventListener('click', () => {
+  sendToContent({ type: 'DEEP_INSPECT' });
+  statusEl.textContent = 'Deep inspecting…';
 });
 
 function updateUI() {
