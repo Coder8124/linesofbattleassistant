@@ -3,13 +3,17 @@
   "name": "Lines of Battle AI Bot",
   "version": "1.0",
   "description": "AI bot for linesofbattle.net powered by LoBNet",
-  "permissions": ["scripting", "storage"],
+  "permissions": ["scripting", "storage", "sidePanel"],
   "host_permissions": [
     "https://linesofbattle.net/*",
     "http://localhost:5001/*"
   ],
-  "action": {
-    "default_popup": "popup.html"
+  "side_panel": {
+    "default_path": "popup.html"
+  },
+  "action": {},
+  "background": {
+    "service_worker": "background.js"
   },
   "content_scripts": [
     {
