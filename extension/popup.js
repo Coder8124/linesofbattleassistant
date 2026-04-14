@@ -9,6 +9,7 @@ const advisorBtn = document.getElementById('advisorBtn');
 const adviceBtn  = document.getElementById('adviceBtn');
 const inspectBtn     = document.getElementById('inspectBtn');
 const deepInspectBtn = document.getElementById('deepInspectBtn');
+const gameCtxBtn     = document.getElementById('gameCtxBtn');
 const statusEl   = document.getElementById('status');
 
 // Check server health on popup open
@@ -48,6 +49,11 @@ inspectBtn.addEventListener('click', () => {
 deepInspectBtn.addEventListener('click', () => {
   sendToContent({ type: 'DEEP_INSPECT' });
   statusEl.textContent = 'Deep inspecting…';
+});
+
+gameCtxBtn.addEventListener('click', () => {
+  sendToContent({ type: 'READ_GAME_CONTEXT' });
+  statusEl.textContent = 'Reading game context…';
 });
 
 function updateUI() {

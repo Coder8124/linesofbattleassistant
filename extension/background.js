@@ -41,6 +41,16 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     return true;
   }
 
+  if (msg.type === 'READ_GAME_CONTEXT') {
+    const tabId = sender.tab?.id;
+    if (!tabId) { sendResponse({ error: 'no tab' }); return true; }
+    chrome.scripting.executeScript({
+      target: { tabId }, world: 'MAIN', func: _mainWorldReadGameContext,
+    }).then(r => sendResponse({ result: r[0]?.result ?? null }))
+      .catch(e => sendResponse({ error: e.message }));
+    return true;
+  }
+
   if (msg.type === 'EXEC_READ_PATH') {
     const tabId = sender.tab?.id;
     if (!tabId) { sendResponse({ error: 'no tab' }); return true; }
@@ -193,6 +203,66 @@ function _mainWorldDeepInspect() {
       out.react_body_keys_sample = Object.keys(document.body).slice(0, 10);
     }
   } catch(e) { out.react_err = e.message; }
+
+  return out;
+}
+
+// Runs in the page's MAIN world — extracts gameContext value from React fiber
+function _mainWorldReadGameContext() {
+  const out = {};
+
+  try {
+    const root = document.getElementById('root');
+    const fiberKey = Object.keys(root).find(k => k.startsWith('__reactContainer$') || k.startsWith('__reactFiber$'));
+    if (!fiberKey) return { error: 'no fiber' };
+
+    let fiber = root[fiberKey];
+    let depth = 0;
+
+    while (fiber && depth < 500) {
+      try {
+        let s = fiber.memoizedState;
+        while (s) {
+          const mv = s.memoizedState ?? s.queue?.lastRenderedState;
+          if (mv && typeof mv === 'object' && !Array.isArray(mv)) {
+            const keys = Object.keys(mv);
+            // Capture gameContext
+            if (keys.includes('gameContext')) {
+              const gc = mv.gameContext;
+              out.gameContext_keys = Object.keys(gc ?? {}).slice(0, 60);
+              // Try to get a safe serializable snapshot
+              const snap = {};
+              for (const k of out.gameContext_keys.slice(0, 40)) {
+                try {
+                  const v = gc[k];
+                  const t = typeof v;
+                  if (t === 'function') snap[k] = 'fn';
+                  else if (Array.isArray(v)) snap[k] = `Array(${v.length})`;
+                  else if (t === 'object' && v !== null) snap[k] = '{' + Object.keys(v).slice(0,10).join(', ') + '}';
+                  else snap[k] = v;
+                } catch(e) {}
+              }
+              out.gameContext_values = snap;
+            }
+            // Capture any state with 'turn'
+            if (keys.some(k => k.toLowerCase().includes('turn'))) {
+              out.turn_state_keys = keys;
+              const snap = {};
+              for (const k of keys.slice(0, 20)) {
+                try { const v = mv[k]; snap[k] = typeof v === 'object' ? JSON.stringify(v).slice(0,80) : v; } catch(e) {}
+              }
+              out.turn_state_values = snap;
+            }
+          }
+          s = s.next;
+        }
+      } catch(e) {}
+
+      if (fiber.child) fiber = fiber.child;
+      else { while (fiber) { if (fiber.sibling) { fiber = fiber.sibling; break; } fiber = fiber.return; } }
+      depth++;
+    }
+  } catch(e) { out.error = e.message; }
 
   return out;
 }
