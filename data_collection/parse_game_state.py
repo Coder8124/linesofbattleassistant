@@ -28,11 +28,11 @@ from skimage.transform import resize as sk_resize
 
 from config import (
     DATA_CFG, DataConfig, GRID_H, GRID_W, MAX_UNITS,
-    NUM_TERRAIN_CHANNELS, MAX_WAYPOINTS, UNIT_FEAT_DIM,
+    NUM_TERRAIN_CHANNELS, MAX_WAYPOINTS,
     TERRAIN_CHANNELS, NUM_ORDERS, MAP_W_PX, MAP_H_PX,
 )
 from env.game_state import (
-    GameState, Unit, Team, TerrainGrid, UNIT_FEAT_DIM as UFD,
+    GameState, Unit, Team, TerrainGrid, UNIT_FEAT_DIM,
 )
 from env.action_space import ActionBatch, UnitOrder
 
