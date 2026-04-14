@@ -1,0 +1,48 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <style>
+    body {
+      width: 220px;
+      font-family: monospace;
+      background: #1a1608;
+      color: #e8d98b;
+      padding: 12px;
+      margin: 0;
+    }
+    h2 { margin: 0 0 10px; font-size: 14px; }
+    .status { font-size: 11px; opacity: 0.7; margin-bottom: 10px; }
+    button {
+      width: 100%;
+      padding: 8px;
+      border: 1px solid #7a6a2a;
+      border-radius: 4px;
+      background: #2a2008;
+      color: #e8d98b;
+      font: 13px monospace;
+      cursor: pointer;
+      margin-bottom: 6px;
+    }
+    button:hover { background: #3a3010; }
+    button.active { background: #3a5010; border-color: #8ab828; color: #c8f060; }
+    .divider { border-top: 1px solid #3a3010; margin: 8px 0; }
+    .small { font-size: 10px; opacity: 0.55; line-height: 1.5; }
+  </style>
+</head>
+<body>
+  <h2>⚔ LoBBot</h2>
+  <div class="status" id="status">Server: checking…</div>
+
+  <button id="toggleBtn">▶ Enable Bot</button>
+  <button id="advisorBtn">📋 Advisor Mode</button>
+
+  <div class="divider"></div>
+  <div class="small">
+    Make sure <code>server.py</code> is running:<br>
+    <code>python3 server.py</code>
+  </div>
+
+  <script src="popup.js"></script>
+</body>
+</html>

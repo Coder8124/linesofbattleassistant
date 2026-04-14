@@ -1,0 +1,22 @@
+{
+  "manifest_version": 3,
+  "name": "Lines of Battle AI Bot",
+  "version": "1.0",
+  "description": "AI bot for linesofbattle.net powered by LoBNet",
+  "permissions": ["scripting", "storage"],
+  "host_permissions": [
+    "https://linesofbattle.net/*",
+    "http://localhost:5001/*"
+  ],
+  "action": {
+    "default_popup": "popup.html",
+    "default_icon": "icon.png"
+  },
+  "content_scripts": [
+    {
+      "matches": ["https://linesofbattle.net/*"],
+      "js": ["content.js"],
+      "run_at": "document_idle"
+    }
+  ]
+}

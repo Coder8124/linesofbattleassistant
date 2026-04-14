@@ -1,0 +1,316 @@
+/**
+ * content.js — Lines of Battle AI Bot (content script)
+ *
+ * Runs inside linesofbattle.net. On each planning phase:
+ *   1. Reads the game state from the page's JavaScript globals.
+ *   2. POSTs it to the local Python inference server (localhost:5001).
+ *   3. Receives back a list of orders and executes them via game input events.
+ *
+ * HOW GAME STATE IS READ
+ * ─────────────────────
+ * linesofbattle.net is a Phaser 3 / custom-canvas game.  We try three
+ * strategies in order:
+ *   A. window.__lob_state   — if the game exposes a state object directly
+ *   B. Phaser game instance — window.game.scene.scenes[0]
+ *   C. Canvas pixel scan    — fallback; sends a screenshot to the server
+ *      and lets the Python CV pipeline handle state extraction
+ *
+ * Once the game's internal variable names are known (use DevTools console
+ * on linesofbattle.net to inspect window.*), update GAME_STATE_PATH below.
+ */
+
+'use strict';
+
+// ── Configuration ──────────────────────────────────────────────────────────
+
+const SERVER_URL   = 'http://localhost:5001/predict';
+const POLL_MS      = 1500;   // how often to check if planning phase started
+const BOT_TEAM     = 'blue'; // 'blue' or 'red'
+
+// Path to the game's state in the JS global scope.
+// Inspect window.* in DevTools on linesofbattle.net and update this.
+// Common Phaser patterns:
+//   window.game.scene.scenes[0].units
+//   window.game.scene.scenes[0].gameState
+const GAME_STATE_PATH = null; // set to e.g. ['game','scene','scenes','0'] once known
+
+// ── State ──────────────────────────────────────────────────────────────────
+
+let botEnabled  = false;
+let polling     = false;
+let lastTurnId  = -1;
+
+// ── Popup message listener ──────────────────────────────────────────────────
+
+chrome.runtime.onMessage.addListener((msg) => {
+  if (msg.type === 'SET_ENABLED') {
+    botEnabled = msg.enabled;
+    log(botEnabled ? '▶ Bot enabled' : '⏹ Bot disabled');
+    if (botEnabled && !polling) startPolling();
+  }
+});
+
+// ── Polling loop ────────────────────────────────────────────────────────────
+
+function startPolling() {
+  polling = true;
+  log('Polling for planning phase…');
+  (async function loop() {
+    while (botEnabled) {
+      await sleep(POLL_MS);
+      try {
+        await tick();
+      } catch (e) {
+        log('Error: ' + e.message);
+      }
+    }
+    polling = false;
+  })();
+}
+
+async function tick() {
+  const phase = detectPhase();
+  updateOverlay(phase);
+
+  if (phase.type !== 'planning') return;
+  if (phase.turnId === lastTurnId) return;   // already handled this turn
+
+  log(`Turn ${phase.turnId} — planning phase`);
+  lastTurnId = phase.turnId;
+
+  // 1. Read game state
+  const state = readGameState(phase);
+  log(`  Units detected: ${state.own_units.length} own / ${state.enemy_units.length} enemy`);
+
+  // 2. Ask the model
+  let orders;
+  try {
+    orders = await fetchOrders(state);
+  } catch (e) {
+    log('Server error: ' + e.message + ' — is server.py running?');
+    return;
+  }
+
+  // 3. Execute
+  log(`  Executing ${orders.length} orders…`);
+  for (const order of orders) {
+    await executeOrder(order, state);
+    await sleep(120);
+  }
+  await confirmOrders();
+  log('  Orders submitted.');
+}
+
+// ── Phase detection ─────────────────────────────────────────────────────────
+// Update this once you've inspected the DOM / JS during a real game.
+
+function detectPhase() {
+  // Strategy A: look for a known DOM element that appears during planning.
+  // Common patterns in LoB: a timer bar, a "Submit Orders" button, etc.
+  const submitBtn = document.querySelector(
+    '[class*="submit"], [id*="submit"], [class*="order"], button[class*="plan"]'
+  );
+  if (submitBtn && isVisible(submitBtn)) {
+    return { type: 'planning', turnId: getTurnId(), submitEl: submitBtn };
+  }
+
+  // Strategy B: check the JS game state for a phase property.
+  const jsState = readJSPath(GAME_STATE_PATH);
+  if (jsState && jsState.phase === 'planning') {
+    return { type: 'planning', turnId: jsState.turn ?? Date.now(), submitEl: null };
+  }
+
+  // Strategy C: look for a canvas turn timer (pixel heuristic).
+  // This is a last resort — prefer updating Strategy A/B.
+  return { type: 'unknown', turnId: -1 };
+}
+
+function getTurnId() {
+  // Try to read a turn counter from the JS state; fall back to a DOM number.
+  const jsState = readJSPath(GAME_STATE_PATH);
+  if (jsState?.turn != null) return jsState.turn;
+  const turnEl = document.querySelector('[class*="turn"], [id*="turn"]');
+  if (turnEl) return parseInt(turnEl.textContent) || Date.now();
+  return Date.now();
+}
+
+// ── Game state reader ───────────────────────────────────────────────────────
+
+function readGameState(phase) {
+  // Try reading from JS globals first.
+  const jsState = readJSPath(GAME_STATE_PATH);
+  if (jsState && jsState.units) {
+    return parseJSState(jsState);
+  }
+
+  // Fallback: scan canvas and send pixels to server for CV extraction.
+  const canvas = document.querySelector('canvas');
+  if (canvas) {
+    return { source: 'canvas', imageDataUrl: canvas.toDataURL('image/jpeg', 0.8),
+             own_units: [], enemy_units: [], terrain: null };
+  }
+
+  return { source: 'unknown', own_units: [], enemy_units: [], terrain: null };
+}
+
+function parseJSState(js) {
+  /**
+   * Convert the game's internal state format into our server's expected format.
+   * UPDATE THIS once you know the actual field names from DevTools.
+   *
+   * Expected server format:
+   * {
+   *   own_units: [{ uid, x, y, hp, org, unit_type, is_routing }, …],
+   *   enemy_units: [...],
+   *   turn: int,
+   *   vp_own: float,
+   *   vp_enemy: float,
+   *   source: 'js'
+   * }
+   */
+  const own   = [];
+  const enemy = [];
+
+  for (const unit of (js.units ?? [])) {
+    const obj = {
+      uid:       unit.id ?? 0,
+      x:         unit.x  ?? 0.5,      // normalised [0,1]; adjust if game uses pixels
+      y:         unit.y  ?? 0.5,
+      hp:        unit.hp  ?? 100,
+      org:       unit.org ?? 100,
+      unit_type: unit.type ?? 'line_infantry',
+      is_routing: !!(unit.routing ?? unit.isRouting ?? false),
+      angle:     unit.angle ?? unit.rotation ?? 0,
+    };
+    if ((unit.team ?? unit.player) === BOT_TEAM) own.push(obj);
+    else enemy.push(obj);
+  }
+
+  return { source: 'js', own_units: own, enemy_units: enemy,
+           turn: js.turn ?? 0, vp_own: js.vpBlue ?? 0, vp_enemy: js.vpRed ?? 0 };
+}
+
+// ── Server request ──────────────────────────────────────────────────────────
+
+async function fetchOrders(state) {
+  const resp = await fetch(SERVER_URL, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(state),
+  });
+  if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+  const data = await resp.json();
+  return data.orders;  // [{ uid, order_type, waypoint_x, waypoint_y, target_uid }, …]
+}
+
+// ── Order execution ─────────────────────────────────────────────────────────
+// UPDATE click targets once you know the game's DOM / canvas layout.
+
+async function executeOrder(order, state) {
+  const ORDER_KEYS = { 0: '1', 1: '2', 2: '3', 3: '4', 4: '5' };
+
+  // Find the canvas
+  const canvas = document.querySelector('canvas');
+  if (!canvas) return;
+
+  const rect = canvas.getBoundingClientRect();
+
+  // Helper: click at normalised canvas position
+  const clickAt = (nx, ny) => {
+    const x = rect.left + nx * rect.width;
+    const y = rect.top  + ny * rect.height;
+    canvas.dispatchEvent(new MouseEvent('click', { clientX: x, clientY: y, bubbles: true }));
+  };
+
+  // 1. Click unit to select it
+  clickAt(order.unit_x, order.unit_y);
+  await sleep(100);
+
+  // 2. Press order hotkey
+  const key = ORDER_KEYS[order.order_type] ?? '1';
+  document.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true }));
+  await sleep(80);
+
+  // 3. Click waypoint or target
+  if (order.waypoint_x != null && order.waypoint_y != null) {
+    clickAt(order.waypoint_x, order.waypoint_y);
+  } else if (order.target_x != null && order.target_y != null) {
+    clickAt(order.target_x, order.target_y);
+  }
+  await sleep(80);
+}
+
+async function confirmOrders() {
+  // Try pressing Enter, or clicking a submit button if one exists.
+  const submitBtn = document.querySelector(
+    '[class*="submit"], [id*="submit"], button[class*="plan"]'
+  );
+  if (submitBtn) {
+    submitBtn.click();
+  } else {
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+  }
+}
+
+// ── Helpers ─────────────────────────────────────────────────────────────────
+
+function readJSPath(path) {
+  if (!path) return null;
+  let obj = window;
+  for (const key of path) {
+    if (obj == null) return null;
+    obj = obj[key];
+  }
+  return obj ?? null;
+}
+
+function isVisible(el) {
+  const r = el.getBoundingClientRect();
+  return r.width > 0 && r.height > 0 && window.getComputedStyle(el).display !== 'none';
+}
+
+function sleep(ms) { return new Promise(r => setTimeout(r, ms)); }
+
+function log(msg) {
+  console.log(`[LoBBot] ${msg}`);
+  updateOverlayLog(msg);
+}
+
+// ── On-page overlay (shows bot status without opening popup) ────────────────
+
+let overlay, overlayLog, overlayStatus;
+
+function createOverlay() {
+  overlay = document.createElement('div');
+  overlay.id = 'lob-bot-overlay';
+  overlay.style.cssText = `
+    position: fixed; bottom: 12px; right: 12px; z-index: 99999;
+    background: rgba(0,0,0,0.82); color: #e8d98b; font: 12px monospace;
+    padding: 8px 12px; border-radius: 6px; min-width: 220px;
+    border: 1px solid #7a6a2a; pointer-events: none;
+  `;
+  overlayStatus = document.createElement('div');
+  overlayStatus.style.fontWeight = 'bold';
+  overlayStatus.textContent = '⏹ LoBBot disabled';
+  overlayLog = document.createElement('div');
+  overlayLog.style.cssText = 'margin-top:4px; font-size:11px; opacity:0.8;';
+  overlay.appendChild(overlayStatus);
+  overlay.appendChild(overlayLog);
+  document.body.appendChild(overlay);
+}
+
+function updateOverlay(phase) {
+  if (!overlay) return;
+  overlayStatus.textContent = botEnabled
+    ? (phase.type === 'planning' ? '🟢 Planning phase' : '🟡 Waiting…')
+    : '⏹ Disabled';
+}
+
+function updateOverlayLog(msg) {
+  if (!overlayLog) return;
+  overlayLog.textContent = msg.slice(0, 60);
+}
+
+// Initialise overlay once DOM is ready
+if (document.body) createOverlay();
+else document.addEventListener('DOMContentLoaded', createOverlay);

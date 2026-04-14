@@ -1,0 +1,49 @@
+'use strict';
+
+const SERVER_HEALTH = 'http://localhost:5001/health';
+
+let botEnabled = false;
+
+const toggleBtn  = document.getElementById('toggleBtn');
+const advisorBtn = document.getElementById('advisorBtn');
+const statusEl   = document.getElementById('status');
+
+// Check server health on popup open
+fetch(SERVER_HEALTH)
+  .then(r => r.json())
+  .then(d => { statusEl.textContent = `Server: ✓ ${d.model} (${d.params})`; })
+  .catch(() => { statusEl.textContent = 'Server: ✗ not running'; });
+
+// Restore saved state
+chrome.storage.local.get(['botEnabled'], (res) => {
+  botEnabled = !!res.botEnabled;
+  updateUI();
+});
+
+toggleBtn.addEventListener('click', () => {
+  botEnabled = !botEnabled;
+  chrome.storage.local.set({ botEnabled });
+  sendToContent({ type: 'SET_ENABLED', enabled: botEnabled, advisor: false });
+  updateUI();
+});
+
+advisorBtn.addEventListener('click', () => {
+  sendToContent({ type: 'SET_ENABLED', enabled: true, advisor: true });
+  statusEl.textContent = 'Advisor mode active';
+});
+
+function updateUI() {
+  if (botEnabled) {
+    toggleBtn.textContent = '⏹ Disable Bot';
+    toggleBtn.classList.add('active');
+  } else {
+    toggleBtn.textContent = '▶ Enable Bot';
+    toggleBtn.classList.remove('active');
+  }
+}
+
+function sendToContent(msg) {
+  chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
+    if (tabs[0]) chrome.tabs.sendMessage(tabs[0].id, msg);
+  });
+}
