@@ -93,20 +93,29 @@ function _mainWorldInspect() {
 function _mainWorldDeepInspect() {
   const out = {};
 
-  // 1. Drill into CapacitorUtils.Synapse
+  // 1. Drill into CapacitorUtils.Synapse — use getOwnPropertyNames to catch non-enumerable
   try {
     const synapse = window.CapacitorUtils?.Synapse;
     if (synapse) {
-      const keys = Object.getOwnPropertyNames(synapse).slice(0, 50);
-      out.Synapse_keys = keys;
-      // Try to stringify top-level values
-      for (const k of keys.slice(0, 20)) {
+      const enumKeys   = Object.keys(synapse);
+      const allKeys    = Object.getOwnPropertyNames(synapse);
+      const protoKeys  = Object.getOwnPropertyNames(Object.getPrototypeOf(synapse) ?? {});
+      out.Synapse_enum_keys  = enumKeys.slice(0, 50);
+      out.Synapse_all_keys   = allKeys.slice(0, 50);
+      out.Synapse_proto_keys = protoKeys.filter(k => k !== 'constructor').slice(0, 30);
+      out.Synapse_type       = Object.prototype.toString.call(synapse);
+      // Try calling common store accessors
+      for (const k of ['getState','state','store','get','data','subscribe'].filter(k => typeof synapse[k] === 'function')) {
+        try { const v = synapse[k](); out['Synapse.' + k + '()'] = JSON.stringify(v).slice(0, 200); } catch(e) {}
+      }
+      // Try reading all allKeys values
+      for (const k of allKeys.slice(0, 30)) {
         try {
           const v = synapse[k];
           const t = typeof v;
           if (t === 'function') out['Synapse.' + k] = 'fn';
-          else if (t === 'object' && v !== null) out['Synapse.' + k] = '{' + Object.keys(v).slice(0,15).join(', ') + '}';
-          else out['Synapse.' + k] = String(v).slice(0, 100);
+          else if (t === 'object' && v !== null) out['Synapse.' + k] = '{' + Object.getOwnPropertyNames(v).slice(0,15).join(', ') + '}';
+          else out['Synapse.' + k] = String(v).slice(0, 120);
         } catch(e) {}
       }
     } else {
@@ -114,41 +123,74 @@ function _mainWorldDeepInspect() {
     }
   } catch(e) { out.Synapse_err = e.message; }
 
-  // 2. Find React root and traverse fiber for game-related state
+  // 2. Find React fiber — search ALL elements for __reactFiber / __reactContainer keys
   try {
-    const root = document.querySelector('#root') || document.querySelector('[data-reactroot]') || document.body.firstElementChild;
-    if (root) {
-      const fiberKey = Object.keys(root).find(k => k.startsWith('__reactFiber') || k.startsWith('__reactInternalInstance'));
-      if (fiberKey) {
-        out.react_fiber_found = true;
-        // Walk fiber looking for state with game-like keys
-        const gameKeys = ['units','turn','phase','players','game','army','orders','state','gameState','board'];
-        let fiber = root[fiberKey];
-        let depth = 0;
-        const hits = [];
-        while (fiber && depth < 200) {
-          try {
-            const s = fiber.memoizedState;
-            if (s && s.memoizedState && typeof s.memoizedState === 'object') {
-              const stateKeys = Object.keys(s.memoizedState);
-              const match = stateKeys.filter(k => gameKeys.some(g => k.toLowerCase().includes(g)));
-              if (match.length) hits.push({ depth, keys: stateKeys.slice(0, 20) });
+    const fiberPrefixes = ['__reactFiber$', '__reactInternalInstance$', '__reactContainer$'];
+    let fiberEl = null, fiberKey = null;
+
+    // Check common root candidates first, then scan body children
+    const candidates = [
+      document.getElementById('root'),
+      document.getElementById('app'),
+      document.getElementById('ion-app'),
+      document.querySelector('ion-app'),
+      document.querySelector('#ionic-app'),
+      document.body,
+      ...Array.from(document.body.children),
+      ...Array.from(document.body.querySelectorAll('div,ion-app,ion-router-outlet')).slice(0, 20),
+    ].filter(Boolean);
+
+    for (const el of candidates) {
+      const key = Object.keys(el).find(k => fiberPrefixes.some(p => k.startsWith(p)));
+      if (key) { fiberEl = el; fiberKey = key; break; }
+    }
+
+    if (fiberEl && fiberKey) {
+      out.react_fiber_found = `${fiberEl.tagName}#${fiberEl.id || '?'} key=${fiberKey}`;
+      const gameKeys = ['unit','turn','phase','player','game','army','order','state','board','troop','battle','map','terrain','command'];
+      let fiber = fiberEl[fiberKey];
+      let depth = 0;
+      const hits = [];
+
+      while (fiber && depth < 500) {
+        try {
+          // Check memoizedState chain
+          let s = fiber.memoizedState;
+          while (s) {
+            const mv = s.memoizedState ?? s.queue?.lastRenderedState;
+            if (mv && typeof mv === 'object' && !Array.isArray(mv)) {
+              const keys = Object.keys(mv);
+              const match = keys.filter(k => gameKeys.some(g => k.toLowerCase().includes(g)));
+              if (match.length) {
+                hits.push({ depth, stateKeys: keys.slice(0, 20), matchedKeys: match });
+              }
             }
-            // Also check props
-            const p = fiber.memoizedProps;
-            if (p && typeof p === 'object') {
-              const propKeys = Object.keys(p);
-              const match = propKeys.filter(k => gameKeys.some(g => k.toLowerCase().includes(g)));
-              if (match.length) hits.push({ depth, type: 'props', keys: propKeys.slice(0, 20) });
-            }
-          } catch(e) {}
-          fiber = fiber.child || fiber.sibling || fiber.return?.sibling;
-          depth++;
+            s = s.next;
+          }
+          // Check props
+          const p = fiber.memoizedProps;
+          if (p && typeof p === 'object') {
+            const keys = Object.keys(p);
+            const match = keys.filter(k => gameKeys.some(g => k.toLowerCase().includes(g)));
+            if (match.length) hits.push({ depth, type: 'props', matchedKeys: match, propKeys: keys.slice(0,20) });
+          }
+        } catch(e) {}
+
+        // Traverse: child first, then sibling, then up to return's sibling
+        if (fiber.child) fiber = fiber.child;
+        else {
+          while (fiber) {
+            if (fiber.sibling) { fiber = fiber.sibling; break; }
+            fiber = fiber.return;
+          }
         }
-        out.react_game_state_hits = hits.slice(0, 10);
-      } else {
-        out.react_fiber = 'no fiber key found on root';
+        depth++;
       }
+      out.react_fiber_depth_reached = depth;
+      out.react_game_state_hits = hits.slice(0, 15);
+    } else {
+      out.react_fiber = 'not found on any candidate element';
+      out.react_body_keys_sample = Object.keys(document.body).slice(0, 10);
     }
   } catch(e) { out.react_err = e.message; }
 
