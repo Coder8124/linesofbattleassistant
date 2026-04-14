@@ -66,6 +66,9 @@ chrome.runtime.onMessage.addListener((msg) => {
   if (msg.type === 'READ_GAME') {
     readGameObject();
   }
+  if (msg.type === 'READ_LIVE_STATE') {
+    readLiveState();
+  }
 });
 
 // ── Polling loop ────────────────────────────────────────────────────────────
@@ -88,7 +91,9 @@ function startPolling() {
 
 async function getAdviceNow() {
   log('Fetching advice…');
-  const state = readGameState({ type: 'manual', turnId: Date.now() });
+  const live = await getLiveState();
+  if (!live || live.error) { log('Could not read game state: ' + (live?.error ?? 'null')); return; }
+  const state = liveStateToServerFormat(live);
   log(`  Units: ${state.own_units.length} own / ${state.enemy_units.length} enemy`);
   let orders, value;
   try {
@@ -101,17 +106,20 @@ async function getAdviceNow() {
 }
 
 async function tick() {
-  const phase = detectPhase();
+  const live = await getLiveState();
+  if (!live || live.error) return;
+
+  const phase = { type: live.turnVisible ? 'planning' : 'unknown', turnId: live.turn };
   updateOverlay(phase);
 
-  if (phase.type !== 'planning') return;
-  if (phase.turnId === lastTurnId) return;   // already handled this turn
+  if (!live.turnVisible) return;
+  if (live.turn === lastTurnId) return;
 
-  log(`Turn ${phase.turnId} — planning phase`);
-  lastTurnId = phase.turnId;
+  log(`Turn ${live.turn} — planning phase`);
+  lastTurnId = live.turn;
 
   // 1. Read game state
-  const state = readGameState(phase);
+  const state = liveStateToServerFormat(live);
   log(`  Units detected: ${state.own_units.length} own / ${state.enemy_units.length} enemy`);
 
   // 2. Ask the model
@@ -226,6 +234,27 @@ function parseJSState(js) {
            turn: js.turn ?? 0, vp_own: js.vpBlue ?? 0, vp_enemy: js.vpRed ?? 0 };
 }
 
+// ── Live state → server format ──────────────────────────────────────────────
+
+function liveStateToServerFormat(live) {
+  const own = [], enemy = [];
+  for (const u of (live.units ?? [])) {
+    const obj = {
+      uid:        typeof u.uid === 'number' ? u.uid : 0,
+      x:          u.x != null ? u.x : 0.5,
+      y:          u.y != null ? u.y : 0.5,
+      hp:         u.hp  ?? 100,
+      org:        u.org ?? 100,
+      unit_type:  u.unit_type ?? 'line_infantry',
+      is_routing: !!(u.is_routing),
+      angle:      u.angle ?? 0,
+    };
+    if (u.userId === live.myUserId) own.push(obj);
+    else enemy.push(obj);
+  }
+  return { source: 'js', own_units: own, enemy_units: enemy, turn: live.turn ?? 0, vp_own: 0, vp_enemy: 0 };
+}
+
 // ── Server request ──────────────────────────────────────────────────────────
 
 async function fetchOrders(state) {
@@ -312,6 +341,23 @@ async function inspectPageGlobals() {
 
 async function readGameStateFromPage(path) {
   return execInMainWorld('EXEC_READ_PATH', { path });
+}
+
+async function getLiveState() {
+  return new Promise((resolve) => {
+    chrome.runtime.sendMessage({ type: 'GET_LIVE_STATE' }, (resp) => resolve(resp?.result ?? null));
+  });
+}
+
+async function readLiveState() {
+  log('Reading live state…');
+  const s = await getLiveState();
+  if (!s) { log('Failed'); return; }
+  console.log('[LoBBot] Live state:', s);
+  const lines = Object.entries(s).map(([k, v]) =>
+    `${k}: ${typeof v === 'object' ? JSON.stringify(v).slice(0, 160) : String(v)}`
+  );
+  showInspectResults(lines);
 }
 
 async function readGameObject() {

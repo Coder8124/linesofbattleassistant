@@ -41,6 +41,16 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     return true;
   }
 
+  if (msg.type === 'GET_LIVE_STATE') {
+    const tabId = sender.tab?.id;
+    if (!tabId) { sendResponse({ error: 'no tab' }); return true; }
+    chrome.scripting.executeScript({
+      target: { tabId }, world: 'MAIN', func: _mainWorldGetLiveState,
+    }).then(r => sendResponse({ result: r[0]?.result ?? null }))
+      .catch(e => sendResponse({ error: e.message }));
+    return true;
+  }
+
   if (msg.type === 'READ_GAME') {
     const tabId = sender.tab?.id;
     if (!tabId) { sendResponse({ error: 'no tab' }); return true; }
@@ -333,6 +343,85 @@ function _mainWorldReadGame() {
 
   } catch(e) { out.error = e.message; }
   return out;
+}
+
+// Helper — walks React fiber to find gameContext
+function _findGameContext(root) {
+  const fiberKey = Object.keys(root).find(k => k.startsWith('__reactContainer$') || k.startsWith('__reactFiber$'));
+  if (!fiberKey) return null;
+  let fiber = root[fiberKey], depth = 0;
+  while (fiber && depth < 500) {
+    try {
+      let s = fiber.memoizedState;
+      while (s) {
+        const mv = s.memoizedState ?? s.queue?.lastRenderedState;
+        if (mv && typeof mv === 'object' && mv.gameContext) return mv.gameContext;
+        s = s.next;
+      }
+    } catch(e) {}
+    if (fiber.child) fiber = fiber.child;
+    else { while (fiber) { if (fiber.sibling) { fiber = fiber.sibling; break; } fiber = fiber.return; } }
+    depth++;
+  }
+  return null;
+}
+
+// Runs in the page's MAIN world — reads the live game state for the server
+function _mainWorldGetLiveState() {
+  try {
+    const gc = _findGameContext(document.getElementById('root'));
+    if (!gc) return { error: 'no gameContext' };
+
+    const game = gc.game;
+    const state = game?.state;
+    if (!state) return { error: 'no game.state' };
+
+    // Read units — state.units is likely an object keyed by unit id or an array
+    const unitsRaw = state.units;
+    const unitList = Array.isArray(unitsRaw) ? unitsRaw : Object.values(unitsRaw ?? {});
+
+    // Read turn/phase from React state hook
+    let turnVisible = false, turn = 0;
+    const fiberKey = Object.keys(document.getElementById('root')).find(k => k.startsWith('__reactContainer$') || k.startsWith('__reactFiber$'));
+    if (fiberKey) {
+      let f = document.getElementById('root')[fiberKey], d = 0;
+      while (f && d < 500) {
+        try {
+          let s = f.memoizedState;
+          while (s) {
+            const mv = s.memoizedState ?? s.queue?.lastRenderedState;
+            if (mv && typeof mv === 'object' && 'visible' in mv && 'turn' in mv) {
+              turnVisible = mv.visible; turn = mv.turn; break;
+            }
+            s = s.next;
+          }
+        } catch(e) {}
+        if (f.child) f = f.child;
+        else { while (f) { if (f.sibling) { f = f.sibling; break; } f = f.return; } }
+        d++;
+      }
+    }
+
+    // Try to figure out which userId is "us"
+    const myUserId = gc.gameProxy?.userId;
+
+    // Build output
+    const units = unitList.slice(0, 50).map((u, i) => ({
+      uid:        u.id ?? u.uid ?? i,
+      team:       u.team ?? u.teamId ?? u.playerId ?? u.player ?? null,
+      userId:     u.userId ?? u.playerId ?? null,
+      unit_type:  u.type ?? u.unitType ?? u.kind ?? 'unknown',
+      x:          u.x ?? u.position?.x ?? null,
+      y:          u.y ?? u.position?.y ?? null,
+      hp:         u.hp ?? u.health ?? u.strength ?? null,
+      org:        u.org ?? u.morale ?? u.cohesion ?? null,
+      is_routing: u.isRouting ?? u.routing ?? u.fleeing ?? false,
+      angle:      u.angle ?? u.rotation ?? u.facing ?? 0,
+      raw_keys:   Object.keys(u).slice(0, 30),
+    }));
+
+    return { turnVisible, turn, myUserId, unitCount: units.length, units: units.slice(0, 5) };
+  } catch(e) { return { error: e.message }; }
 }
 
 // Runs in the page's MAIN world — reads a dot-path like ['game','scene','scenes','0']

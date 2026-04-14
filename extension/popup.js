@@ -11,6 +11,7 @@ const inspectBtn     = document.getElementById('inspectBtn');
 const deepInspectBtn = document.getElementById('deepInspectBtn');
 const gameCtxBtn     = document.getElementById('gameCtxBtn');
 const readGameBtn    = document.getElementById('readGameBtn');
+const liveStateBtn   = document.getElementById('liveStateBtn');
 const statusEl   = document.getElementById('status');
 
 // Check server health on popup open
@@ -60,6 +61,11 @@ gameCtxBtn.addEventListener('click', () => {
 readGameBtn.addEventListener('click', () => {
   sendToContent({ type: 'READ_GAME' });
   statusEl.textContent = 'Reading game object…';
+});
+
+liveStateBtn.addEventListener('click', () => {
+  sendToContent({ type: 'READ_LIVE_STATE' });
+  statusEl.textContent = 'Reading live state…';
 });
 
 function updateUI() {
