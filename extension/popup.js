@@ -6,6 +6,8 @@ let botEnabled = false;
 
 const toggleBtn  = document.getElementById('toggleBtn');
 const advisorBtn = document.getElementById('advisorBtn');
+const adviceBtn  = document.getElementById('adviceBtn');
+const inspectBtn = document.getElementById('inspectBtn');
 const statusEl   = document.getElementById('status');
 
 // Check server health on popup open
@@ -30,6 +32,16 @@ toggleBtn.addEventListener('click', () => {
 advisorBtn.addEventListener('click', () => {
   sendToContent({ type: 'SET_ENABLED', enabled: true, advisor: true });
   statusEl.textContent = 'Advisor mode active';
+});
+
+adviceBtn.addEventListener('click', () => {
+  sendToContent({ type: 'GET_ADVICE' });
+  statusEl.textContent = 'Fetching advice…';
+});
+
+inspectBtn.addEventListener('click', () => {
+  sendToContent({ type: 'INSPECT' });
+  statusEl.textContent = 'Scanning page globals…';
 });
 
 function updateUI() {

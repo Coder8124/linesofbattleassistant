@@ -1,3 +1,3 @@
 from .download_videos import VideoDownloader
 from .extract_frames import FrameExtractor
-from .parse_game_state import GameStateParser
+# GameStateParser requires scikit-image; import lazily only when CV pipeline is used

@@ -37,6 +37,7 @@ const GAME_STATE_PATH = null; // set to e.g. ['game','scene','scenes','0'] once 
 // ── State ──────────────────────────────────────────────────────────────────
 
 let botEnabled  = false;
+let advisorMode = false;
 let polling     = false;
 let lastTurnId  = -1;
 
@@ -44,9 +45,17 @@ let lastTurnId  = -1;
 
 chrome.runtime.onMessage.addListener((msg) => {
   if (msg.type === 'SET_ENABLED') {
-    botEnabled = msg.enabled;
-    log(botEnabled ? '▶ Bot enabled' : '⏹ Bot disabled');
+    botEnabled  = msg.enabled;
+    advisorMode = !!(msg.advisor);
+    const label = !msg.enabled ? '⏹ Bot disabled' : msg.advisor ? '📋 Advisor mode' : '▶ Bot enabled';
+    log(label);
     if (botEnabled && !polling) startPolling();
+  }
+  if (msg.type === 'GET_ADVICE') {
+    getAdviceNow();
+  }
+  if (msg.type === 'INSPECT') {
+    inspectPageGlobals();
   }
 });
 
@@ -68,6 +77,20 @@ function startPolling() {
   })();
 }
 
+async function getAdviceNow() {
+  log('Fetching advice…');
+  const state = readGameState({ type: 'manual', turnId: Date.now() });
+  log(`  Units: ${state.own_units.length} own / ${state.enemy_units.length} enemy`);
+  let orders, value;
+  try {
+    ({ orders, value } = await fetchOrders(state));
+  } catch (e) {
+    log('Server error: ' + e.message);
+    return;
+  }
+  showAdvice(orders, value);
+}
+
 async function tick() {
   const phase = detectPhase();
   updateOverlay(phase);
@@ -83,22 +106,26 @@ async function tick() {
   log(`  Units detected: ${state.own_units.length} own / ${state.enemy_units.length} enemy`);
 
   // 2. Ask the model
-  let orders;
+  let orders, value;
   try {
-    orders = await fetchOrders(state);
+    ({ orders, value } = await fetchOrders(state));
   } catch (e) {
     log('Server error: ' + e.message + ' — is server.py running?');
     return;
   }
 
-  // 3. Execute
-  log(`  Executing ${orders.length} orders…`);
-  for (const order of orders) {
-    await executeOrder(order, state);
-    await sleep(120);
+  // 3. Execute or advise
+  if (advisorMode) {
+    showAdvice(orders, value);
+  } else {
+    log(`  Executing ${orders.length} orders…`);
+    for (const order of orders) {
+      await executeOrder(order, state);
+      await sleep(120);
+    }
+    await confirmOrders();
+    log('  Orders submitted.');
   }
-  await confirmOrders();
-  log('  Orders submitted.');
 }
 
 // ── Phase detection ─────────────────────────────────────────────────────────
@@ -200,7 +227,7 @@ async function fetchOrders(state) {
   });
   if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
   const data = await resp.json();
-  return data.orders;  // [{ uid, order_type, waypoint_x, waypoint_y, target_uid }, …]
+  return { orders: data.orders, value: data.value };
 }
 
 // ── Order execution ─────────────────────────────────────────────────────────
@@ -252,6 +279,32 @@ async function confirmOrders() {
   }
 }
 
+// ── Page-world bridge ────────────────────────────────────────────────────────
+// Content scripts run in an isolated world and can't read page JS globals.
+// We ask background.js to use chrome.scripting.executeScript(world:'MAIN')
+// which runs in the page's real JS context and bypasses CSP.
+
+function execInMainWorld(type, extra = {}) {
+  return new Promise((resolve) => {
+    chrome.runtime.sendMessage({ type, ...extra }, (resp) => {
+      resolve(resp?.result ?? null);
+    });
+  });
+}
+
+async function inspectPageGlobals() {
+  log('Scanning page globals…');
+  const globals = await execInMainWorld('EXEC_MAIN_WORLD');
+  if (!globals) { log('Inspect failed — check extension permissions'); return; }
+  console.log('[LoBBot] Page globals:', globals);
+  const lines = Object.entries(globals).map(([k,v]) => `${k}: ${v}`);
+  showInspectResults(lines);
+}
+
+async function readGameStateFromPage(path) {
+  return execInMainWorld('EXEC_READ_PATH', { path });
+}
+
 // ── Helpers ─────────────────────────────────────────────────────────────────
 
 function readJSPath(path) {
@@ -278,37 +331,78 @@ function log(msg) {
 
 // ── On-page overlay (shows bot status without opening popup) ────────────────
 
-let overlay, overlayLog, overlayStatus;
+const ORDER_LABELS = ['Move', 'Seek', 'Shoot', 'Fire+Adv', 'Fallback'];
+
+let overlay, overlayLog, overlayStatus, overlayAdvice;
 
 function createOverlay() {
   overlay = document.createElement('div');
   overlay.id = 'lob-bot-overlay';
   overlay.style.cssText = `
     position: fixed; bottom: 12px; right: 12px; z-index: 99999;
-    background: rgba(0,0,0,0.82); color: #e8d98b; font: 12px monospace;
-    padding: 8px 12px; border-radius: 6px; min-width: 220px;
-    border: 1px solid #7a6a2a; pointer-events: none;
+    background: rgba(0,0,0,0.88); color: #e8d98b; font: 12px monospace;
+    padding: 8px 12px; border-radius: 6px; min-width: 260px; max-width: 380px;
+    max-height: 320px; overflow-y: scroll;
+    border: 1px solid #7a6a2a; pointer-events: auto; cursor: default;
   `;
   overlayStatus = document.createElement('div');
   overlayStatus.style.fontWeight = 'bold';
   overlayStatus.textContent = '⏹ LoBBot disabled';
+
   overlayLog = document.createElement('div');
-  overlayLog.style.cssText = 'margin-top:4px; font-size:11px; opacity:0.8;';
+  overlayLog.style.cssText = 'margin-top:4px; font-size:11px; opacity:0.7;';
+
+  overlayAdvice = document.createElement('div');
+  overlayAdvice.style.cssText = 'margin-top:6px; font-size:11px; line-height:1.6;';
+
   overlay.appendChild(overlayStatus);
   overlay.appendChild(overlayLog);
+  overlay.appendChild(overlayAdvice);
   document.body.appendChild(overlay);
 }
 
 function updateOverlay(phase) {
   if (!overlay) return;
   overlayStatus.textContent = botEnabled
-    ? (phase.type === 'planning' ? '🟢 Planning phase' : '🟡 Waiting…')
-    : '⏹ Disabled';
+    ? (advisorMode
+        ? (phase.type === 'planning' ? '📋 Advisor — planning' : '📋 Advisor — waiting…')
+        : (phase.type === 'planning' ? '🟢 Bot — planning' : '🟡 Bot — waiting…'))
+    : '⏹ LoBBot disabled';
 }
 
 function updateOverlayLog(msg) {
   if (!overlayLog) return;
-  overlayLog.textContent = msg.slice(0, 60);
+  overlayLog.textContent = msg.slice(0, 80);
+}
+
+function showAdvice(orders, value) {
+  if (!overlayAdvice) return;
+  if (!orders.length) {
+    overlayAdvice.textContent = 'No orders suggested.';
+    return;
+  }
+  const winPct = Math.round((value + 1) / 2 * 100); // value is [-1,1], map to [0,100]
+  let html = `<span style="opacity:0.6">Win est: ${winPct}%</span><br>`;
+  for (const o of orders) {
+    const label = ORDER_LABELS[o.order_type] ?? `Order ${o.order_type}`;
+    let detail = '';
+    if (o.waypoint_x != null) detail = ` → (${(o.waypoint_x*100).toFixed(0)}%, ${(o.waypoint_y*100).toFixed(0)}%)`;
+    else if (o.target_uid != null) detail = ` → unit #${o.target_uid}`;
+    html += `U${o.uid}: <b>${label}</b>${detail}<br>`;
+  }
+  overlayAdvice.innerHTML = html;
+  log(`Advice: ${orders.map(o => `U${o.uid}:${ORDER_LABELS[o.order_type]??o.order_type}`).join(' | ')}`);
+}
+
+function showInspectResults(lines) {
+  if (!overlayAdvice) return;
+  if (!lines.length) {
+    overlayAdvice.textContent = 'No globals found.';
+    return;
+  }
+  overlayAdvice.innerHTML = '<b>Page globals:</b><br>' +
+    lines.map(l => `<span style="opacity:0.85">${l.replace(/</g,'&lt;')}</span>`).join('<br>');
+  log(`Found ${lines.length} globals`);
 }
 
 // Initialise overlay once DOM is ready
