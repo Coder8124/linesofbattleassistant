@@ -240,16 +240,16 @@ function liveStateToServerFormat(live) {
   const own = [], enemy = [];
   for (const u of (live.units ?? [])) {
     const obj = {
-      uid:        typeof u.uid === 'number' ? u.uid : 0,
-      x:          u.x != null ? u.x : 0.5,
-      y:          u.y != null ? u.y : 0.5,
+      uid:        u.uid ?? 0,
+      x:          u.x  ?? 0.5,
+      y:          u.y  ?? 0.5,
       hp:         u.hp  ?? 100,
       org:        u.org ?? 100,
       unit_type:  u.unit_type ?? 'line_infantry',
       is_routing: !!(u.is_routing),
       angle:      u.angle ?? 0,
     };
-    if (u.userId === live.myUserId) own.push(obj);
+    if (u.player === live.myUserId) own.push(obj);
     else enemy.push(obj);
   }
   return { source: 'js', own_units: own, enemy_units: enemy, turn: live.turn ?? 0, vp_own: 0, vp_enemy: 0 };

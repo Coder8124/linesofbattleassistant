@@ -402,20 +402,34 @@ function _mainWorldGetLiveState() {
     const unitList = Array.isArray(stateUnits) ? stateUnits : Object.values(stateUnits);
     const myUserId = gc.gameProxy?.userId ?? null;
 
-    const units = unitList.slice(0, 60).map((u, i) => ({
-      uid:        u.id ?? u.uid ?? i,
-      userId:     u.userId ?? u.playerId ?? null,
-      unit_type:  u.type ?? u.unitType ?? u.kind ?? 'unknown',
-      x:          u.x ?? u.position?.x ?? null,
-      y:          u.y ?? u.position?.y ?? null,
-      hp:         u.hp ?? u.health ?? u.strength ?? null,
-      org:        u.org ?? u.morale ?? u.cohesion ?? null,
-      is_routing: !!(u.isRouting ?? u.routing ?? u.fleeing ?? false),
-      angle:      u.angle ?? u.rotation ?? u.facing ?? 0,
-      raw_keys:   Object.keys(u).slice(0, 30),
-    }));
+    // Read map dimensions for normalising positions to [0,1]
+    const mapData = game?.state?.map ?? {};
+    const mapW = mapData.width ?? mapData.cols ?? mapData.w ?? 128;
+    const mapH = mapData.height ?? mapData.rows ?? mapData.h ?? 72;
 
-    return { turnVisible, turn, myUserId, unitCount: units.length, units: units.slice(0, 5) };
+    const units = unitList.slice(0, 60).map((u, i) => {
+      const pos = u.pos ?? u.position ?? {};
+      const rawX = pos.x ?? pos.col ?? u.x ?? null;
+      const rawY = pos.y ?? pos.row ?? u.y ?? null;
+      const statusStr = (u.status ?? '').toLowerCase();
+      return {
+        uid:        u.id ?? u.uid ?? i,
+        player:     u.player ?? u.playerId ?? null,
+        unit_type:  u.type ?? u.unitType ?? u.kind ?? 'unknown',
+        x:          rawX != null ? rawX / mapW : null,
+        y:          rawY != null ? rawY / mapH : null,
+        raw_x:      rawX,
+        raw_y:      rawY,
+        hp:         u.hp ?? u.health ?? null,
+        org:        u.org ?? u.morale ?? null,
+        is_routing: !!(u.isRouting ?? u.routing ?? statusStr.includes('rout') ?? false),
+        angle:      u.rotation ?? u.angle ?? u.facing ?? 0,
+        status:     u.status ?? null,
+        raw_keys:   Object.keys(u).slice(0, 30),
+      };
+    });
+
+    return { turnVisible, turn, myUserId, mapW, mapH, unitCount: units.length, units: units.slice(0, 5) };
   } catch(e) { return { error: e.message }; }
 }
 
