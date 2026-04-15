@@ -238,7 +238,7 @@ function parseJSState(js) {
 
 function liveStateToServerFormat(live) {
   const own = [], enemy = [];
-  for (const u of (live.units ?? [])) {
+  for (const u of (live.units ?? live.units_sample ?? [])) {
     const obj = {
       uid:        u.uid ?? 0,
       x:          u.x  ?? 0.5,
@@ -354,9 +354,10 @@ async function readLiveState() {
   const s = await getLiveState();
   if (!s) { log('Failed'); return; }
   console.log('[LoBBot] Live state:', s);
-  const lines = Object.entries(s).map(([k, v]) =>
-    `${k}: ${typeof v === 'object' ? JSON.stringify(v).slice(0, 160) : String(v)}`
-  );
+  const display = { ...s, units: undefined }; // exclude full units array from overlay
+  const lines = Object.entries(display)
+    .filter(([k]) => k !== 'units')
+    .map(([k, v]) => `${k}: ${typeof v === 'object' ? JSON.stringify(v).slice(0, 160) : String(v)}`);
   showInspectResults(lines);
 }
 

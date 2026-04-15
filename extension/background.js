@@ -429,7 +429,7 @@ function _mainWorldGetLiveState() {
       };
     });
 
-    return { turnVisible, turn, myUserId, mapW, mapH, unitCount: units.length, units: units.slice(0, 5) };
+    return { turnVisible, turn, myUserId, mapW, mapH, unitCount: units.length, units_sample: units.slice(0, 3), units };
   } catch(e) { return { error: e.message }; }
 }
 
