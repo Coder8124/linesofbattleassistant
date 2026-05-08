@@ -1,5 +1,24 @@
 # DEVLOG
 
+## 2026-05-08 — Round-trip cleanup + Stage-2 self-play smoke
+
+### What changed
+- **Encode/decode round-trip is now lossless on every cell.** Encode (`env/action_space.py:to_tensors`) switched to cell-center normalisation `(col + 0.5) / GRID_W`. Loss-side decoders (`training/behavioral_clone.py`, `training/self_play.py:ppo_loss`) switched to `floor(norm * WAYPOINT_GRID_*)`. Removes the 1-cell drift at the right/bottom edges that the prior `(GRID_W-1) ↔ (WAYPOINT_GRID_W-1)` mismatch baked in.
+- **New smoke check** (`waypoint encode/decode: clean round-trip on every cell`) iterates all `WAYPOINT_GRID_H × WAYPOINT_GRID_W` cells, encodes the center-of-cell full-grid coord, and asserts the loss-side decoder recovers the original cell. Catches the boundary case directly.
+
+### Stage-2 self-play smoke (PPO loop closes end-to-end)
+Tiny config: 2 epochs × 16 env steps × 3 units/team × 10-turn cap, MPS, 7.2s.
+- 4 episodes collected, terminal rewards `[1.0, 0.0, 1.0, 0.0]` (some episodes hit `max_turns` without conclusion → outcome 0).
+- All rewards finite. Policy loss / value loss both finite (~0.36 / ~0.30).
+- Weights moved across PPO update.
+- Saves and LinearLR scheduler both work.
+
+This means the full Stage-2 path — random init → simultaneous `model.act` decode → simulator step → shaped reward → GAE → PPO update with the new floor-decoder — runs without NaN/inf on Apple Silicon.
+
+### What's next
+- Stage 2 *for real*: longer self-play runs (e.g. ppo_epochs=200, ppo_steps_per_epoch=512, n_per_team=6, max_turns=80). Watch for: episode length distribution, draw rate, opponent-update cadence sanity, value-loss not collapsing.
+- Replay parser still hardcodes `unit_type="line_infantry"` — limits BC warm-start quality, doesn't block self-play.
+
 ## 2026-05-08 — Stage-1 closure: waypoint resolution fix + training-step verification
 
 ### What changed
@@ -32,5 +51,5 @@ Picked **B**. At 8 px per waypoint cell on a `1920×1080` map (canvas), a single
 - Screenshot-advisor track (`docs/superpowers/{specs,plans}/2026-04-24-screenshot-advisor*.md`) is independent of the engine work; the requirements.txt diff for it remains uncommitted but the design is approved.
 
 ### Decisions worth revisiting
-- The waypoint encode uses `(GRID_W-1)` for normalisation while the loss converts back with `(WAYPOINT_GRID_W-1)`. With center-of-cell decode at `wp_col=15`, the round-trip lands in `wp_col=14` (off-by-one at the boundary). Real-world impact is minimal (one cell at the rightmost column), but if/when we re-train from scratch, switching both ends to a `cell_size`-aware formula (`norm = (col + 0.5) / GRID_W`, `wp_col = floor(norm * WAYPOINT_GRID_W)`) would round-trip cleanly.
+- ~~The waypoint encode/decode off-by-one at the boundary~~ — fixed in the follow-up entry above.
 - Belief state for fog-of-war is still absent from the schema. Acceptable for v1, but Stage 3 (MCTS with chance nodes for hidden info) will want a slot for it on `GameState`.
