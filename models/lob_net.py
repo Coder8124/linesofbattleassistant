@@ -9,7 +9,7 @@ Full policy + value network in the AlphaZero tradition, adapted for:
 
 Policy heads (per own unit):
   1. order_logits  : (MAX_UNITS, NUM_ORDERS)
-  2. waypoint_logits: (MAX_UNITS, MAX_WAYPOINTS, GRID_H * GRID_W)
+  2. waypoint_logits: (MAX_UNITS, MAX_WAYPOINTS, WAYPOINT_GRID_H * WAYPOINT_GRID_W)
   3. target_logits : (MAX_UNITS, MAX_UNITS)  — attention over enemy units
 
 Value head:
@@ -38,7 +38,7 @@ from models.encoder import SpatialEncoder, UnitTransformerEncoder
 class LoBNetOutput:
     # Policy
     order_logits:    torch.Tensor   # (B, MAX_UNITS, NUM_ORDERS)
-    waypoint_logits: torch.Tensor   # (B, MAX_UNITS, MAX_WAYPOINTS, GRID_H*GRID_W)
+    waypoint_logits: torch.Tensor   # (B, MAX_UNITS, MAX_WAYPOINTS, WAYPOINT_GRID_H*WAYPOINT_GRID_W)
     target_logits:   torch.Tensor   # (B, MAX_UNITS, MAX_UNITS)
 
     # Value
@@ -72,7 +72,7 @@ class OrderHead(nn.Module):
 class WaypointHead(nn.Module):
     """
     For each unit and each waypoint slot, outputs a distribution over
-    GRID_H × GRID_W grid cells.
+    the CNN-downsampled WAYPOINT_GRID_H × WAYPOINT_GRID_W cells (= GRID/8).
 
     Uses a lightweight MLP + a spatial attention map decoded from the spatial
     features so the model can attend to terrain when choosing waypoints.
@@ -93,9 +93,9 @@ class WaypointHead(nn.Module):
     def forward(
         self,
         unit_ctx:    torch.Tensor,   # (B, MAX_UNITS, d_model)
-        spatial_flat: torch.Tensor,  # (B, GRID_H*GRID_W, d_model)
+        spatial_flat: torch.Tensor,  # (B, Hs*Ws, d_model)  Hs=WAYPOINT_GRID_H, Ws=WAYPOINT_GRID_W
     ) -> torch.Tensor:
-        """Returns (B, MAX_UNITS, MAX_WAYPOINTS, GRID_H*GRID_W)"""
+        """Returns (B, MAX_UNITS, MAX_WAYPOINTS, WAYPOINT_GRID_H*WAYPOINT_GRID_W)"""
         B, N, d = unit_ctx.shape
         G = spatial_flat.shape[1]
 
@@ -263,7 +263,7 @@ class LoBNet(nn.Module):
         # (B, MAX_UNITS, NUM_ORDERS)
 
         waypoint_logits = self.waypoint_head(own_ctx, spatial_flat)
-        # (B, MAX_UNITS, MAX_WAYPOINTS, GRID_H*GRID_W)
+        # (B, MAX_UNITS, MAX_WAYPOINTS, WAYPOINT_GRID_H*WAYPOINT_GRID_W)
 
         target_logits   = self.target_head(own_ctx, enemy_ctx)
         # (B, MAX_UNITS, MAX_UNITS)

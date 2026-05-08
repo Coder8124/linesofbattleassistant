@@ -105,6 +105,58 @@ with check("random_action"):
     act = random_action([0, 1, 2], n_enemies=3)
     assert len(act.orders) == 3
 
+with check("decode_action: waypoint cell maps to full-grid block center"):
+    # Regression test for the WaypointHead resolution mismatch.
+    # Logits live at WAYPOINT_GRID resolution; decode_action must rescale
+    # the chosen cell to the center of the corresponding full-grid block
+    # so the simulator (and replay encoder) see canonical full-grid coords.
+    import numpy as np
+    from config import (
+        MAX_UNITS, MAX_WAYPOINTS, NUM_ORDERS,
+        GRID_W, GRID_H, WAYPOINT_GRID_W, WAYPOINT_GRID_H,
+    )
+
+    factor_w = GRID_W // WAYPOINT_GRID_W
+    factor_h = GRID_H // WAYPOINT_GRID_H
+
+    # Force MOVE (order 0) for every slot so all waypoints get decoded.
+    order_logits  = np.zeros((MAX_UNITS, NUM_ORDERS), dtype=np.float32)
+    order_logits[:, 0] = 100.0
+    target_logits = np.zeros((MAX_UNITS, MAX_UNITS),  dtype=np.float32)
+    wp_logits = np.zeros(
+        (MAX_UNITS, MAX_WAYPOINTS, WAYPOINT_GRID_H * WAYPOINT_GRID_W),
+        dtype=np.float32,
+    )
+
+    # Pick a deterministic (wp_row, wp_col) per (slot, wp_i) and spike its logit.
+    expected: list[tuple[int, int]] = []
+    for slot in range(MAX_UNITS):
+        for wp_i in range(MAX_WAYPOINTS):
+            wp_col = (slot + wp_i) % WAYPOINT_GRID_W
+            wp_row = (slot * 3 + wp_i * 5) % WAYPOINT_GRID_H
+            cell   = wp_row * WAYPOINT_GRID_W + wp_col
+            wp_logits[slot, wp_i, cell] = 100.0
+            expected.append((wp_col * factor_w + factor_w // 2,
+                             wp_row * factor_h + factor_h // 2))
+
+    np.random.seed(0)
+    action = decode_action(
+        order_logits, wp_logits, target_logits,
+        unit_uids=list(range(MAX_UNITS)),
+        temperature=1e-9,   # effectively greedy
+    )
+
+    for slot, order in enumerate(action.orders):
+        assert order.order_type == 0
+        assert len(order.waypoints) == MAX_WAYPOINTS
+        for wp_i, (col, row) in enumerate(order.waypoints):
+            exp_col, exp_row = expected[slot * MAX_WAYPOINTS + wp_i]
+            assert (col, row) == (exp_col, exp_row), (
+                f"slot={slot} wp={wp_i} got=({col},{row}) "
+                f"expected=({exp_col},{exp_row})"
+            )
+            assert 0 <= col < GRID_W and 0 <= row < GRID_H
+
 # 3. Simulator
 with check("Simulator: random initial state"):
     sim   = LoBSimulator(max_turns=10)
@@ -188,8 +240,8 @@ with check("LoBNet: MPS forward pass (Apple Silicon)"):
         assert mps_out.value.shape == (B, 1)
         print("  MPS forward pass OK")
 
-# 5. BC loss
-with check("BC loss: compute_bc_loss"):
+# 5. BC loss + single-step training verification (Stage 1 closure)
+with check("BC loss + single training step moves weights"):
     import torch
     from config import MAX_UNITS, MAX_WAYPOINTS, GRID_H, GRID_W
     B = 4
@@ -202,8 +254,6 @@ with check("BC loss: compute_bc_loss"):
         "enemy_mask":   torch.ones(B, MAX_UNITS, dtype=torch.bool),
         "global_feat":  torch.zeros(B, 8),
     }
-    model.train()
-    out = model(inputs)
     fake_batch = {
         "order_types":   torch.randint(0, 5,  (B, MAX_UNITS)),
         "waypoint_xy":   torch.rand(B, MAX_UNITS, MAX_WAYPOINTS, 2),
@@ -211,9 +261,23 @@ with check("BC loss: compute_bc_loss"):
         "target_idx":    torch.randint(0, MAX_UNITS, (B, MAX_UNITS)),
         "outcome":       torch.rand(B) * 2 - 1,
     }
+
+    model.train()
+    out = model(inputs)
     loss, metrics = compute_bc_loss(out, fake_batch)
     assert loss.item() > 0
     assert "loss/order" in metrics
+    assert torch.isfinite(loss).item()
+
+    # Snapshot a representative weight, run one optimiser step, confirm it moved.
+    probe_param = next(p for p in model.parameters() if p.requires_grad)
+    before = probe_param.detach().clone()
+    optimizer = torch.optim.AdamW(model.parameters(), lr=1e-3)
+    optimizer.zero_grad(set_to_none=True)
+    loss.backward()
+    optimizer.step()
+    after = probe_param.detach()
+    assert not torch.equal(before, after), "Weights did not move after one optimiser step"
 
 # 6. Rollout buffer
 with check("RolloutBuffer: GAE advantages"):

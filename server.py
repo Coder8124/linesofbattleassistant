@@ -25,7 +25,6 @@ from pydantic import BaseModel
 
 from config import (
     DEVICE, MODEL_CFG, GRID_H, GRID_W,
-    WAYPOINT_GRID_H, WAYPOINT_GRID_W,
     MAX_UNITS, MAP_W_PX, MAP_H_PX,
 )
 from env.game_state import GameState, Unit, Team, TerrainGrid
@@ -179,8 +178,8 @@ def predict(req: GameStateRequest):
 
         if order_name in POSITION_ORDERS and order.waypoints:
             col, row  = order.waypoints[0]
-            resp.waypoint_x = col / max(WAYPOINT_GRID_W - 1, 1)
-            resp.waypoint_y = row / max(WAYPOINT_GRID_H - 1, 1)
+            resp.waypoint_x = col / max(GRID_W - 1, 1)
+            resp.waypoint_y = row / max(GRID_H - 1, 1)
 
         elif order_name in TARGET_ORDERS and order.target_idx is not None:
             if order.target_idx < len(enemy_list):

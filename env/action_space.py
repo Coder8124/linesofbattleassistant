@@ -19,6 +19,7 @@ import numpy as np
 
 from config import (
     NUM_ORDERS, GRID_W, GRID_H, MAX_UNITS, MAX_WAYPOINTS,
+    WAYPOINT_GRID_W, WAYPOINT_GRID_H,
     POSITION_ORDERS, TARGET_ORDERS, ORDER_TO_IDX,
 )
 
@@ -113,7 +114,7 @@ def encode_action(action: ActionBatch, n_own: int) -> dict[str, np.ndarray]:
 
 def decode_action(
     order_type_logits: np.ndarray,        # (MAX_UNITS, NUM_ORDERS)
-    waypoint_logits:   np.ndarray,        # (MAX_UNITS, MAX_WAYPOINTS, GRID_H * GRID_W)
+    waypoint_logits:   np.ndarray,        # (MAX_UNITS, MAX_WAYPOINTS, WAYPOINT_GRID_H * WAYPOINT_GRID_W)
     target_logits:     np.ndarray,        # (MAX_UNITS, MAX_UNITS)
     unit_uids:         list[int],         # uid for each own slot
     temperature:       float = 1.0,
@@ -146,7 +147,14 @@ def decode_action(
 
         # ── Position waypoints ────────────────────────────────────────── #
         if order_name in POSITION_ORDERS:
-            wp_logits = waypoint_logits[slot]   # (MAX_WAYPOINTS, GRID_H*GRID_W)
+            # Logits live at the CNN-downsampled WAYPOINT_GRID resolution
+            # (GRID / 8). We sample a cell there, then rescale to the
+            # center of the corresponding full-grid block so downstream
+            # consumers (simulator, replay parser, encoder round-trip)
+            # see waypoints in the canonical full-grid coord space.
+            wp_logits = waypoint_logits[slot]   # (MAX_WAYPOINTS, WAYPOINT_GRID_H*WAYPOINT_GRID_W)
+            factor_w  = GRID_W // WAYPOINT_GRID_W
+            factor_h  = GRID_H // WAYPOINT_GRID_H
             waypoints: list[tuple[int, int]] = []
             for wp_i in range(MAX_WAYPOINTS):
                 cell_logits = wp_logits[wp_i].astype(np.float64)
@@ -154,7 +162,9 @@ def decode_action(
                     cell_logits = cell_logits / max(temperature, 1e-8)
                 cell_probs = _softmax(cell_logits)
                 cell = int(np.random.choice(len(cell_probs), p=cell_probs))
-                row, col = divmod(cell, GRID_W)
+                wp_row, wp_col = divmod(cell, WAYPOINT_GRID_W)
+                col = min(wp_col * factor_w + factor_w // 2, GRID_W - 1)
+                row = min(wp_row * factor_h + factor_h // 2, GRID_H - 1)
                 waypoints.append((col, row))
             order.waypoints = waypoints
 

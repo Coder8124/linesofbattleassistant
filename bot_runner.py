@@ -154,7 +154,7 @@ class ActionExecutor:
             2. Press the order hotkey.
             3. Click the target enemy unit.
         """
-        from config import ORDER_TYPES, WAYPOINT_GRID_W, WAYPOINT_GRID_H
+        from config import ORDER_TYPES
 
         for order in action.orders:
             slot = order.unit_uid
@@ -184,9 +184,8 @@ class ActionExecutor:
             if order_name in ("move", "fire_and_advance", "fallback"):
                 if order.waypoints:
                     col, row = order.waypoints[0]
-                    # Waypoint grid is at 1/8 resolution; convert back to norm coords
-                    nx = col / max(WAYPOINT_GRID_W - 1, 1)
-                    ny = row / max(WAYPOINT_GRID_H - 1, 1)
+                    nx = col / max(GRID_W - 1, 1)
+                    ny = row / max(GRID_H - 1, 1)
                     wx, wy = self.vp_norm_to_page(nx, ny)
                     self.page.mouse.click(wx, wy)
                     time.sleep(0.10)
@@ -205,13 +204,12 @@ class ActionExecutor:
         slot: int, order_name: str, order: UnitOrder,
         own_units: list[DetectedUnit], enemy_units: list[DetectedUnit],
     ) -> None:
-        from config import WAYPOINT_GRID_W, WAYPOINT_GRID_H
         unit = own_units[slot]
         print(f"  Unit {slot} @ ({unit.cx:.2f},{unit.cy:.2f})  →  {order_name.upper()}", end="")
         if order.waypoints:
             col, row = order.waypoints[0]
-            nx = col / max(WAYPOINT_GRID_W - 1, 1)
-            ny = row / max(WAYPOINT_GRID_H - 1, 1)
+            nx = col / max(GRID_W - 1, 1)
+            ny = row / max(GRID_H - 1, 1)
             print(f"  to ({nx:.2f},{ny:.2f})", end="")
         if order.target_idx is not None and order.target_idx < len(enemy_units):
             e = enemy_units[order.target_idx]
