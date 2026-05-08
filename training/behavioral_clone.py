@@ -122,9 +122,11 @@ def compute_bc_loss(
         order_loss = torch.tensor(0.0, device=device)
 
     # ── Waypoint loss ─────────────────────────────────────────────────── #
-    # Convert normalised (x, y) → waypoint-grid cell index (1/8 resolution)
-    wp_col = (waypoint_xy[..., 0] * (WAYPOINT_GRID_W - 1)).long().clamp(0, WAYPOINT_GRID_W - 1)
-    wp_row = (waypoint_xy[..., 1] * (WAYPOINT_GRID_H - 1)).long().clamp(0, WAYPOINT_GRID_H - 1)
+    # Convert normalised (x, y) → waypoint-grid cell index (1/8 resolution).
+    # Pairs with cell-center encoding `(col + 0.5) / GRID_*` for a clean
+    # round-trip: floor(norm * WAYPOINT_GRID_*) recovers the original cell.
+    wp_col = (waypoint_xy[..., 0] * WAYPOINT_GRID_W).long().clamp(0, WAYPOINT_GRID_W - 1)
+    wp_row = (waypoint_xy[..., 1] * WAYPOINT_GRID_H).long().clamp(0, WAYPOINT_GRID_H - 1)
     wp_cell = wp_row * WAYPOINT_GRID_W + wp_col               # (B, N, MAX_WP)
 
     # Mask: valid units AND valid waypoints

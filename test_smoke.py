@@ -157,6 +157,44 @@ with check("decode_action: waypoint cell maps to full-grid block center"):
             )
             assert 0 <= col < GRID_W and 0 <= row < GRID_H
 
+with check("waypoint encode/decode: clean round-trip on every cell"):
+    # Catches the prior off-by-one: encode used /(GRID_W-1) while loss-side
+    # decode used *(WAYPOINT_GRID_W-1), so the rightmost/bottommost cells
+    # round-tripped to wp_col=14 / wp_row=7 instead of 15 / 8.
+    import numpy as np
+    from config import (
+        MAX_UNITS, MAX_WAYPOINTS,
+        GRID_W, GRID_H, WAYPOINT_GRID_W, WAYPOINT_GRID_H,
+    )
+    factor_w = GRID_W // WAYPOINT_GRID_W
+    factor_h = GRID_H // WAYPOINT_GRID_H
+
+    for wp_row in range(WAYPOINT_GRID_H):
+        for wp_col in range(WAYPOINT_GRID_W):
+            # Center-of-cell full-grid coords (what decode_action emits).
+            col = wp_col * factor_w + factor_w // 2
+            row = wp_row * factor_h + factor_h // 2
+
+            order = UnitOrder(
+                unit_uid=0, order_type=0,
+                waypoints=[(col, row)] * MAX_WAYPOINTS,
+            )
+            enc = ActionBatch(orders=[order]).to_tensors(n_own=1)
+
+            # Mirror the loss-side decoder (floor(norm * WAYPOINT_GRID_*)).
+            nx = enc["waypoint_xy"][0, 0, 0]
+            ny = enc["waypoint_xy"][0, 0, 1]
+            recovered_col = int(np.floor(nx * WAYPOINT_GRID_W))
+            recovered_row = int(np.floor(ny * WAYPOINT_GRID_H))
+            recovered_col = max(0, min(recovered_col, WAYPOINT_GRID_W - 1))
+            recovered_row = max(0, min(recovered_row, WAYPOINT_GRID_H - 1))
+
+            assert (recovered_col, recovered_row) == (wp_col, wp_row), (
+                f"round-trip drift: cell=({wp_col},{wp_row}) "
+                f"full-grid=({col},{row}) norm=({nx:.4f},{ny:.4f}) "
+                f"recovered=({recovered_col},{recovered_row})"
+            )
+
 # 3. Simulator
 with check("Simulator: random initial state"):
     sim   = LoBSimulator(max_turns=10)

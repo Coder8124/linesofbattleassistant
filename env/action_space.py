@@ -81,8 +81,10 @@ class ActionBatch:
 
             if order.is_position_order():
                 for wp_i, (col, row) in enumerate(order.waypoints[:MAX_WAYPOINTS]):
-                    waypoint_xy[slot, wp_i, 0] = col / (GRID_W - 1)
-                    waypoint_xy[slot, wp_i, 1] = row / (GRID_H - 1)
+                    # Cell-center normalisation: round-trips cleanly with the
+                    # loss-side decoder `floor(norm * WAYPOINT_GRID_*)`.
+                    waypoint_xy[slot, wp_i, 0] = (col + 0.5) / GRID_W
+                    waypoint_xy[slot, wp_i, 1] = (row + 0.5) / GRID_H
                     waypoint_mask[slot, wp_i]  = True
 
             elif order.is_target_order() and order.target_idx is not None:

@@ -147,8 +147,9 @@ def ppo_loss(
     # Waypoint log prob — logits live at CNN-downsampled resolution
     wl = out.waypoint_logits                                    # (B, N, MAX_WP, WG_H*WG_W)
     log_pol_wp = F.log_softmax(wl.float(), dim=-1)
-    wp_col = (waypoint_xy[..., 0] * (WAYPOINT_GRID_W - 1)).long().clamp(0, WAYPOINT_GRID_W - 1)
-    wp_row = (waypoint_xy[..., 1] * (WAYPOINT_GRID_H - 1)).long().clamp(0, WAYPOINT_GRID_H - 1)
+    # Cell-center round-trip: pairs with `(col + 0.5) / GRID_*` encoding.
+    wp_col = (waypoint_xy[..., 0] * WAYPOINT_GRID_W).long().clamp(0, WAYPOINT_GRID_W - 1)
+    wp_row = (waypoint_xy[..., 1] * WAYPOINT_GRID_H).long().clamp(0, WAYPOINT_GRID_H - 1)
     wp_cell = (wp_row * WAYPOINT_GRID_W + wp_col)              # (B, N, MAX_WP)
     wp_lp = log_pol_wp.gather(-1, wp_cell.unsqueeze(-1)).squeeze(-1)  # (B, N, MAX_WP)
     pos_mask = torch.isin(order_labels, torch.tensor([0, 3, 4], device=device))
