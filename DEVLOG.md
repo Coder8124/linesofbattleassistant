@@ -1,5 +1,47 @@
 # DEVLOG
 
+## 2026-05-09 — Tier-1 evaluation: tournament harness (Stage 1)
+
+### What changed
+- **Pre-req: `env/simulator.py:random_initial_state` is now deterministic.** Was using global `random.choice(list(BASE_STATS.keys()))` for unit-type selection while position used the seeded `np.random.default_rng`. Same `map_seed` now reproduces full initial state. Without this the parallel-tournament determinism check is unsatisfiable.
+- **`eval/tournament.py`** — `BotProtocol` (Protocol, duck-typed; no ABC), `BotSpec` (frozen dataclass with picklable factory), `MatchResult`, `TournamentResult`, `wilson_interval`, `run_tournament`. Side-balanced by alternation; Wilson 95% CIs; ProcessPoolExecutor parallelism with `mp_context` override; per-match timeout (only enforced when `parallel > 1`); JSONL + `summary.json` output.
+- **`eval/bot_registry.py`** — extensible prefix registry. Built-ins: `random:<tag>`, `random:seed=<int>`, `checkpoint:<path>`, `checkpoint:<path>:temp=<float>`. `heuristic:` reserved for Stage 2.
+- **`eval/_test_bots.py`** — `HangingBot` lives in the package (not `tests/`) so worker processes can import it for the timeout test.
+- **`scripts/tournament.py`** CLI — `python -m scripts.tournament --bot-a SPEC --bot-b SPEC --games N --parallel K --output PATH`.
+- **`test_smoke.py`** — five new checks (now 25/25 pass on MPS): simulator determinism; random-vs-random ≈ 50% with CI containing 0.5; side-swap covers each seed from both sides; `parallel=1 == parallel=2` deterministic; hung bot triggers per-match timeout.
+
+### Decisions
+- **Side balance by index, not by seed.** Each seed is played from one side; balance comes from the alternation pattern. To force "this exact seed on both sides," callers pass duplicate seeds (`seeds=[0,0,1,1,...]`); the side-swap test exercises this. Doubling the schedule under the hood (so every requested game becomes a Blue+Red pair) was rejected as too surprising relative to the brief's "200 games to get a tight CI" framing.
+- **Determinism via per-task global re-seed.** `_run_match` seeds `numpy`, `random`, `torch` from `task.seed` at the top of every call. Bots in their `reset()` then re-seed from `task.seed * 2 + {1,2}` so the two bots' RNG draws are independent yet reproducible. `parallel=1` and `parallel=N` produce identical match-by-match results — verified in the smoke check.
+- **`mp_context` plumbing.** macOS Python defaults to `'spawn'`, which re-imports `__main__` in each worker — fatal when the script being run is a smoke test that re-runs every check on import. The harness now accepts `multiprocessing.get_context('fork')` for callers who know fork is safe (no MPS/torch use in workers, no leaked file handles). The default is unchanged.
+- **Timeout is parallel-only.** Sequential matches rely on `LoBSimulator.max_turns` to bound wall-clock time. A truly hung `bot.act()` only matters for adversarial / buggy bots, and ProcessPoolExecutor + `future.result(timeout=...)` is the only place we have meaningful interruption authority. Documented the asymmetry in the public docstring.
+- **Wilson CI is implemented inline.** Four lines, no scipy dependency.
+- **Half-credit aggregation for draws/timeouts.** Both bots get 0.5 in `win_rate`. The CI uses `int(round(counts))` for the binomial input — slight rounding loss but Wilson is robust at small n.
+
+### Side-bias finding worth flagging
+The simulator's `step()` at `simulator.py:243-245` awards `Team.BLUE` on `vp_blue >= vp_red` at `max_turns`. Without side-balancing, a 60-game tournament between two random bots returns "bot_a wins 100%" purely from the Blue tiebreak. With side-balancing, the same setup gives:
+
+```
+$ python -m scripts.tournament \
+    --bot-a random:default --bot-b random:seed=42 \
+    --games 60 --n-per-team 3 --max-turns 8 \
+    --output runs/tournaments/smoke_random
+
+  random:default     win_rate=0.500   95% CI=[0.377, 0.623]
+  random:seed=42     win_rate=0.500   95% CI=[0.377, 0.623]
+  draws=0  timeouts=0  matches=60
+```
+
+CI contains 0.5. Without the determinism fix to `random_initial_state`, the parallel run would have given different results from sequential, and "this checkpoint is stronger" would have meant nothing reproducible.
+
+### Deferred
+- **Heuristic baseline bot** (Stage 2) — registered prefix `heuristic:` reserved.
+- **Legality auditor** (Stage 3) — folder skeleton not created; lives at `eval/legality.py` next.
+- **Multi-map balancing** — `maps` parameter is plumbed but only `"default"` (empty TerrainGrid) currently exists. Adding a map registry is a separate slice.
+- **Elo / TrueSkill** — `TournamentResult.elo_change` is `None`; the field exists for forward compat.
+- **Training-loop hook** + **periodic-eval hook** — Stage-4 wiring; both Stage 2 and Stage 3 must land first.
+- **Parallel timeout for `parallel=1`** — would require `signal.alarm` (Unix-only) or per-match subprocess; deferred until a real bug demands it.
+
 ## 2026-05-08 — Round-trip cleanup + Stage-2 self-play smoke
 
 ### What changed

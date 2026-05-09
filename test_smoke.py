@@ -351,6 +351,92 @@ with check("MCTS: 5 simulations"):
     assert isinstance(val, float)
     # bp may be empty if all 5 sims hit terminal early — that's fine
 
+# 8. Tournament harness (eval/tournament.py)
+with check("simulator.random_initial_state is deterministic"):
+    # Pre-req for the parallel-tournament determinism check below.
+    sim_d = LoBSimulator(max_turns=4)
+    s1 = sim_d.random_initial_state(n_per_team=3, map_seed=42)
+    s2 = sim_d.random_initial_state(n_per_team=3, map_seed=42)
+    s3 = sim_d.random_initial_state(n_per_team=3, map_seed=43)
+    types1 = [u.unit_type for u in s1.units]
+    types2 = [u.unit_type for u in s2.units]
+    types3 = [u.unit_type for u in s3.units]
+    assert types1 == types2, f"same seed → different unit types: {types1} vs {types2}"
+    assert types1 != types3, "different seed produced identical state — RNG suspiciously not used"
+
+with check("tournament: random vs random ≈ 50% (Wilson CI contains 0.5)"):
+    from eval.bot_registry import resolve_spec
+    from eval.tournament   import run_tournament
+    a = resolve_spec("random:default",   name="rand-A")
+    b = resolve_spec("random:seed=12345", name="rand-B")
+    res = run_tournament(
+        a, b, n_games=30,
+        seeds=list(range(30)),
+        n_per_team=2, max_turns=6,
+        parallel=1,
+    )
+    wr_a = res.win_rate["rand-A"]
+    lo, hi = res.win_rate_ci["rand-A"]
+    print(f"  rand-A win_rate={wr_a:.3f}  95% CI=[{lo:.3f}, {hi:.3f}]")
+    assert lo <= 0.5 <= hi, f"95% CI [{lo:.3f}, {hi:.3f}] does not contain 0.5"
+
+with check("tournament: side-swap covers each seed from both sides"):
+    from eval.bot_registry import resolve_spec
+    from eval.tournament   import run_tournament
+    a = resolve_spec("random:default",   name="A")
+    b = resolve_spec("random:seed=99",   name="B")
+    # Repeat each seed so the alternation lands the same seed on both sides.
+    res = run_tournament(
+        a, b, n_games=4, seeds=[0, 0, 1, 1],
+        n_per_team=2, max_turns=4, parallel=1,
+    )
+    seed_to_a_sides: dict[int, set[str]] = {}
+    for m in res.matches:
+        side = "BLUE" if m.blue_bot == "A" else "RED"
+        seed_to_a_sides.setdefault(m.seed, set()).add(side)
+    assert all(s == {"BLUE", "RED"} for s in seed_to_a_sides.values()), \
+        f"some seed missed a side: {seed_to_a_sides}"
+
+with check("tournament: parallel=1 == parallel=2 (deterministic)"):
+    import multiprocessing
+    from eval.bot_registry import resolve_spec
+    from eval.tournament   import run_tournament
+    # Use fork — the default 'spawn' on macOS re-imports __main__ (this
+    # script) in each worker and re-runs every smoke check, which crashes.
+    fork_ctx = multiprocessing.get_context("fork")
+    a = resolve_spec("random:default",  name="A")
+    b = resolve_spec("random:seed=7",   name="B")
+    seeds = list(range(8))
+    kwargs = dict(n_games=8, seeds=seeds, n_per_team=2, max_turns=4)
+    r1 = run_tournament(a, b, parallel=1, **kwargs)
+    r2 = run_tournament(a, b, parallel=2, mp_context=fork_ctx, **kwargs)
+    keys = ("blue_bot", "red_bot", "winner", "final_vp_blue", "final_vp_red",
+            "turns_played", "seed")
+    for m1, m2 in zip(r1.matches, r2.matches):
+        for k in keys:
+            assert getattr(m1, k) == getattr(m2, k), (
+                f"parallel mismatch at seed={m1.seed}, key={k}: "
+                f"{getattr(m1, k)} vs {getattr(m2, k)}"
+            )
+    assert r1.win_rate == r2.win_rate
+
+with check("tournament: hung bot triggers per-match timeout"):
+    import multiprocessing
+    from eval.bot_registry import resolve_spec
+    from eval._test_bots   import hanging_bot_spec
+    from eval.tournament   import run_tournament
+    fork_ctx = multiprocessing.get_context("fork")
+    hang = hanging_bot_spec("hang", sleep_seconds=2.0)
+    rand = resolve_spec("random:default", name="rand")
+    res = run_tournament(
+        hang, rand, n_games=2, seeds=[0, 1],
+        n_per_team=2, max_turns=2,
+        parallel=2, timeout_per_game=0.5,
+        mp_context=fork_ctx,
+    )
+    assert all(m.timed_out for m in res.matches), \
+        f"expected all matches timed out, got {[m.timed_out for m in res.matches]}"
+
 # ──────────────────────────────────────────────────────────────────────────
 print("\n" + "="*60)
 print("  Results")

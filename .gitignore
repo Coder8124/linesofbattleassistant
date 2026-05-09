@@ -3,6 +3,7 @@ __pycache__/
 *.pyo
 checkpoints/
 data/
+runs/
 training.log
 nohup.out
 debug_turn_*.png

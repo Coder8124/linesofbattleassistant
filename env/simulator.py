@@ -17,7 +17,6 @@ run thousands of self-play games quickly on CPU while the GPU/MPS trains.
 from __future__ import annotations
 
 import math
-import random
 from copy import deepcopy
 from typing import Optional
 
@@ -139,8 +138,13 @@ class LoBSimulator:
         """Generate a random starting position for self-play training."""
         rng = np.random.default_rng(map_seed)
 
+        unit_type_keys = list(BASE_STATS.keys())
+
         def rand_unit(team: Team, uid: int) -> Unit:
-            utype = random.choice(list(BASE_STATS.keys()))
+            # Use the seeded `rng`, not the global `random` module, so
+            # `map_seed` actually controls the full initial state. This is
+            # required for any parallel-tournament reproducibility check.
+            utype = unit_type_keys[int(rng.integers(0, len(unit_type_keys)))]
             stats = BASE_STATS[utype]
             # Blue starts on left, red on right
             x = rng.uniform(0.05, 0.35) if team == Team.BLUE else rng.uniform(0.65, 0.95)
