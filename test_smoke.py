@@ -437,6 +437,137 @@ with check("tournament: hung bot triggers per-match timeout"):
     assert all(m.timed_out for m in res.matches), \
         f"expected all matches timed out, got {[m.timed_out for m in res.matches]}"
 
+# 9. Heuristic baseline (eval/baselines/heuristic_bot.py)
+with check("heuristic: deterministic — same seed → identical action trace"):
+    from eval.bot_registry import resolve_spec
+    from env.game_state    import Team as _T
+    sim_h = LoBSimulator(max_turns=4)
+    state = sim_h.random_initial_state(n_per_team=4, map_seed=7)
+    state.perspective = _T.BLUE
+
+    def _trace(seed):
+        bot = resolve_spec("heuristic:default").factory()
+        bot.reset(_T.BLUE, seed=seed)
+        action = bot.act(state)
+        return [(o.unit_uid, o.order_type, tuple(o.waypoints), o.target_idx)
+                for o in action.orders]
+    assert _trace(0) == _trace(0)
+    # Different perspective deliberately picks different orders, so we
+    # also verify the trace is independent of `seed` itself (the heuristic
+    # is RNG-free) — same trace across two different seeds.
+    assert _trace(0) == _trace(123)
+
+with check("VP-from-damage scoring makes games resolve (draws are rare)"):
+    # Victory points now accrue from damage dealt (simulator.py). Before that
+    # fix vp_blue/vp_red stayed 0.0 forever, so the only win was total
+    # annihilation and random-vs-random was ~98% draws — no meaningful signal.
+    # With damage scoring the same matchup resolves almost every game.
+    from eval.bot_registry import resolve_spec
+    from eval.tournament   import run_tournament
+    a = resolve_spec("random:seed=1", name="a")
+    b = resolve_spec("random:seed=2", name="b")
+    res = run_tournament(
+        a, b, n_games=40, seeds=list(range(40)),
+        n_per_team=4, max_turns=40, parallel=1,
+    )
+    draws = sum(1 for m in res.matches if m.winner is None and not m.timed_out)
+    draw_rate = draws / len(res.matches)
+    print(f"  random-vs-random draw_rate={draw_rate:.3f} ({draws}/{len(res.matches)})")
+    assert draw_rate < 0.30, f"games still rarely resolve: draw_rate={draw_rate:.3f}"
+
+with check("heuristic:default win-rate vs random is well-defined with a CI"):
+    # NOTE: the heuristic is a WIP non-learned baseline and does NOT yet beat
+    # random — this sim's damage model rewards chaotic point-blank aggression,
+    # and every hand-written policy tried lands ~0.35–0.57 (even the trained
+    # checkpoint only reaches ~0.57, dominated by draws). Making the baseline
+    # genuinely strong is future work (learned BC/PPO play). What this check
+    # guards is that the eval harness produces a valid, side-balanced win rate
+    # with a Wilson CI — not a superiority claim that isn't true today.
+    from eval.bot_registry import resolve_spec
+    from eval.tournament   import run_tournament
+    h = resolve_spec("heuristic:default", name="heur")
+    r = resolve_spec("random:default",    name="rand")
+    res = run_tournament(
+        h, r, n_games=30, seeds=list(range(30)),
+        n_per_team=4, max_turns=40, parallel=1,
+    )
+    wr = res.win_rate["heur"]
+    lo, hi = res.win_rate_ci["heur"]
+    print(f"  heur win_rate={wr:.3f}  95% CI=[{lo:.3f}, {hi:.3f}]")
+    assert 0.0 <= lo <= wr <= hi <= 1.0, f"invalid win-rate CI: {lo},{wr},{hi}"
+    assert abs(sum(res.win_rate.values()) - 1.0) < 1e-6, "win rates must sum to 1"
+
+# 10. Legality auditor (eval/legality.py)
+with check("legality: heuristic:default → 100% on all three rates"):
+    from eval.bot_registry import resolve_spec
+    from eval.legality     import RandomInitPositions, audit_bot
+    bot = resolve_spec("heuristic:default").factory()
+    src = RandomInitPositions(n=40, seed=0, n_per_team=4)
+    rep = audit_bot(bot, src)
+    assert rep.passed, (
+        f"heuristic failed legality:\n"
+        f"  order={rep.order_legality_rate:.3f}  "
+        f"waypoint={rep.waypoint_legality_rate:.3f}  "
+        f"target={rep.target_legality_rate:.3f}\n"
+        f"  first failure: {rep.failures[:1]}"
+    )
+    assert rep.order_legality_rate == 1.0
+    assert rep.waypoint_legality_rate == 1.0
+    assert rep.target_legality_rate == 1.0
+
+with check("legality: BrokenBot → fails loudly, low rates"):
+    from eval._test_bots import broken_bot_spec
+    from eval.legality   import RandomInitPositions, audit_bot
+    bot = broken_bot_spec().factory()
+    rep = audit_bot(bot, RandomInitPositions(n=10, seed=0, n_per_team=3))
+    assert not rep.passed
+    assert rep.loud_fail, "BrokenBot should trigger loud-fail (any rate < 80%)"
+    # MOVE half (odd slots): out-of-bounds waypoint → 0% waypoint rate.
+    # SEEK half (even slots): bogus target_idx → 0% target rate.
+    assert rep.waypoint_legality_rate < 0.1, rep.waypoint_legality_rate
+    assert rep.target_legality_rate   < 0.1, rep.target_legality_rate
+    # The stray waypoints on SEEK orders surface as a failure entry too.
+    assert any(f.failure_kind == "waypoints_on_target_order"
+               for f in rep.failures)
+
+with check("legality: random-init LoBNet → no crash, rates well-defined"):
+    import torch
+    from eval.bot_registry import CheckpointBot
+    from eval.legality     import RandomInitPositions, audit_bot
+    # Use random-init weights via a wrapper that mimics CheckpointBot
+    # without actually loading from disk.
+    class _RandomInitNetBot(CheckpointBot):
+        def __init__(self):
+            self._torch = torch
+            from config import DEVICE, MODEL_CFG
+            from models.lob_net import LoBNet
+            self.device = torch.device("cpu")
+            self.model  = LoBNet(MODEL_CFG).to(self.device)
+            self.model.eval()
+            self.temperature = 1.0
+            self.perspective = Team.BLUE
+    bot = _RandomInitNetBot()
+    rep = audit_bot(bot, RandomInitPositions(n=8, seed=0, n_per_team=3))
+    # Rates aren't asserted to be high — random weights give nonsense.
+    # The check is that we got a finite report without exceptions.
+    assert 0.0 <= rep.order_legality_rate    <= 1.0
+    assert 0.0 <= rep.waypoint_legality_rate <= 1.0
+    assert 0.0 <= rep.target_legality_rate   <= 1.0
+
+with check("legality: audit is deterministic (same input → same report)"):
+    from eval.bot_registry import resolve_spec
+    from eval.legality     import RandomInitPositions, audit_bot
+    bot1 = resolve_spec("heuristic:default").factory()
+    bot2 = resolve_spec("heuristic:default").factory()
+    src1 = RandomInitPositions(n=20, seed=42, n_per_team=4)
+    src2 = RandomInitPositions(n=20, seed=42, n_per_team=4)
+    r1 = audit_bot(bot1, src1)
+    r2 = audit_bot(bot2, src2)
+    assert r1.order_legality_rate    == r2.order_legality_rate
+    assert r1.waypoint_legality_rate == r2.waypoint_legality_rate
+    assert r1.target_legality_rate   == r2.target_legality_rate
+    assert len(r1.failures)          == len(r2.failures)
+
 # ──────────────────────────────────────────────────────────────────────────
 print("\n" + "="*60)
 print("  Results")

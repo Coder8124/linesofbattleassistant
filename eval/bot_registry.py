@@ -114,8 +114,15 @@ def _make_checkpoint_bot(config: dict) -> BotProtocol:
     )
 
 
+def _make_heuristic_bot_from_registry(config: dict) -> BotProtocol:
+    # Lazy import: keep the registry usable when yaml/baselines aren't needed.
+    from eval.baselines.heuristic_bot import HeuristicBot
+    return HeuristicBot(variant=str(config.get("variant", "default")))
+
+
 register_bot("random",     _make_random_bot)
 register_bot("checkpoint", _make_checkpoint_bot)
+register_bot("heuristic",  _make_heuristic_bot_from_registry)
 
 
 # ---------------------------------------------------------------------------
@@ -154,6 +161,9 @@ def resolve_spec(spec_string: str, *, name: str | None = None) -> BotSpec:
             config["temperature"]     = float(tail)
         else:
             config["checkpoint_path"] = rest
+
+    elif prefix == "heuristic":
+        config["variant"] = rest or "default"
 
     else:
         # External factories may stash anything they like in `rest`.

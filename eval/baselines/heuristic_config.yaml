@@ -1,0 +1,37 @@
+# Tunable parameters for the heuristic baseline bot.
+# Three variants — passive (easy), default (middle), aggressive (hard).
+#
+# `routing_morale_threshold`     – org % below which units fall back rather than fight
+# `cohesion_radius_cells`        – grid cells; units that have no friend within this radius regroup
+# `flank_angle_threshold_deg`    – cavalry charge if the approach vector is this far off the enemy's facing
+# `cavalry_charge_distance_cells`– max grid-cell distance at which cavalry will SEEK
+# `min_target_hp_to_shoot`       – don't waste fire on enemies below this HP
+# `prefer_fire_and_advance`      – when in range, advance under fire instead of standing still
+# `engage_range_padding_cells`   – buffer added to weapon range when deciding "in range"
+
+passive:
+  routing_morale_threshold:      50
+  cohesion_radius_cells:         7
+  flank_angle_threshold_deg:     45
+  cavalry_charge_distance_cells: 20
+  min_target_hp_to_shoot:        5
+  prefer_fire_and_advance:       false
+  engage_range_padding_cells:    0
+
+default:
+  routing_morale_threshold:      30
+  cohesion_radius_cells:         5
+  flank_angle_threshold_deg:     60
+  cavalry_charge_distance_cells: 30
+  min_target_hp_to_shoot:        5
+  prefer_fire_and_advance:       false
+  engage_range_padding_cells:    0
+
+aggressive:
+  routing_morale_threshold:      15
+  cohesion_radius_cells:         3
+  flank_angle_threshold_deg:     75
+  cavalry_charge_distance_cells: 50
+  min_target_hp_to_shoot:        1
+  prefer_fire_and_advance:       true
+  engage_range_padding_cells:    4

@@ -224,12 +224,22 @@ class LoBSimulator:
                     hp_deltas[enemy.uid]  -= dmg
                     org_deltas[enemy.uid] -= dmg * BASE_ORG_DMG_RATIO
 
-        # Apply deltas
+        # Apply deltas. Victory points accrue from damage inflicted: each point
+        # of HP a unit loses is credited to the enemy team. Without this the VP
+        # fields stay 0.0 forever and every game that doesn't end in total
+        # annihilation is a draw (random-vs-random is ~98% draws).
         for unit in ns.units:
             if not unit.is_alive:
                 continue
+            hp_before = unit.hp
             unit.hp  = max(0.0, unit.hp  + hp_deltas[unit.uid])
             unit.org = max(0.0, unit.org + org_deltas[unit.uid])
+            damage = hp_before - unit.hp
+            if damage > 0.0:
+                if unit.team == Team.RED:
+                    ns.vp_blue += damage
+                else:
+                    ns.vp_red += damage
             if unit.hp <= 0.0:
                 unit.is_alive = False
                 continue
@@ -245,8 +255,9 @@ class LoBSimulator:
         # ── 5. Terminal check ─────────────────────────────────────────── #
         if ns.turn >= self.max_turns:
             ns.is_terminal = True
-            # Award win by VP differential
-            ns.winner = Team.BLUE if ns.vp_blue >= ns.vp_red else Team.RED
+            # Award win only when VPs actually differ; tied VP → no winner
+            if ns.vp_blue != ns.vp_red:
+                ns.winner = Team.BLUE if ns.vp_blue > ns.vp_red else Team.RED
         else:
             ns.check_terminal()
 
