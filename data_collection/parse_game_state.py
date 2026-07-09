@@ -59,9 +59,18 @@ _HP_HSV_HI = np.array([90, 255, 200], dtype=np.uint8)
 _ORG_HSV_LO = np.array([20, 100, 150], dtype=np.uint8)
 _ORG_HSV_HI = np.array([35, 255, 255], dtype=np.uint8)
 
-# Minimum contour area to be considered a unit (in pixels²)
-_MIN_UNIT_AREA = 80
-_MAX_UNIT_AREA = 5000
+# Unit sprite size/shape gates (calibrated on real 360p footage: unit flags are
+# ~40–300px² blobs, roughly square-to-2:1). The old 5000px² ceiling let large
+# terrain regions (rivers, roads) register as units.
+_MIN_UNIT_AREA = 40
+_MAX_UNIT_AREA = 700
+_MIN_ASPECT    = 0.4   # w/h — reject long thin terrain streaks (rivers/roads)
+_MAX_ASPECT    = 3.2
+_DEDUP_DIST_PX = 8     # merge detections whose centres are within this many px
+
+# Camera-motion gating for action inference (viewport-normalised shift).
+_MIN_CAM_RESPONSE = 0.05   # phase-correlation confidence floor
+_MAX_CAM_SHIFT    = 0.06   # >6% of the frame between samples ⇒ pan/cut, drop it
 
 
 # ---------------------------------------------------------------------------
@@ -156,8 +165,21 @@ def detect_units(
                 continue
 
             bx, by, bw, bh = cv2.boundingRect(cnt)
+            aspect = bw / max(bh, 1)
+            if not (_MIN_ASPECT <= aspect <= _MAX_ASPECT):
+                continue  # reject long thin terrain streaks
+
             cx_norm = (bx + bw / 2) / w
             cy_norm = (by + bh / 2) / h
+
+            # Merge with an existing detection at almost the same spot (the same
+            # sprite can split into two contours through the morphology step).
+            dup = next((d for d in detections
+                        if abs(d.cx * w - (bx + bw / 2)) < _DEDUP_DIST_PX
+                        and abs(d.cy * h - (by + bh / 2)) < _DEDUP_DIST_PX
+                        and d.team == team), None)
+            if dup is not None:
+                continue
 
             # Extract HP and org from bars just above the unit sprite
             hp, org = _read_status_bars(roi, bx, by, bw, bh)
@@ -233,36 +255,64 @@ def extract_terrain(
 # Action inference (from consecutive frames)
 # ---------------------------------------------------------------------------
 
+def estimate_camera_shift(
+    prev_frame_bgr: np.ndarray,
+    curr_frame_bgr: np.ndarray,
+) -> tuple[float, float, float]:
+    """
+    Estimate global camera translation between two frames, in viewport-normalised
+    units. Returns (shift_x_norm, shift_y_norm, response) where `response` ∈ [0,1]
+    is phase-correlation confidence (higher = more reliable pure translation).
+
+    The commentary videos pan/zoom the game camera constantly; without removing
+    that motion, every camera pan is mislabelled as every unit issuing a MOVE.
+    """
+    h, w = prev_frame_bgr.shape[:2]
+    g1 = cv2.cvtColor(prev_frame_bgr, cv2.COLOR_BGR2GRAY).astype(np.float32)
+    g2 = cv2.cvtColor(curr_frame_bgr, cv2.COLOR_BGR2GRAY).astype(np.float32)
+    (dx_px, dy_px), response = cv2.phaseCorrelate(g1, g2)
+    return dx_px / max(w, 1), dy_px / max(h, 1), float(response)
+
+
 def infer_action(
     prev_units: list[DetectedUnit],
     curr_units: list[DetectedUnit],
     team: Team,
+    cam_shift: tuple[float, float] = (0.0, 0.0),
 ) -> ActionBatch:
     """
     Heuristically infer the action taken between two consecutive frames.
 
     Strategy:
-      • Match units by proximity (Hungarian / greedy nearest-neighbour).
+      • Compensate for camera pan (`cam_shift`, viewport-normalised) so board
+        motion isn't mistaken for unit movement.
+      • Match units by proximity (greedy nearest-neighbour).
       • If a unit moved significantly → MOVE order with destination as waypoint.
       • If a unit barely moved but enemies are nearby → SHOOT / SEEK.
       • Otherwise → no-op (treat as MOVE with trivial waypoint).
     """
+    sx, sy = cam_shift
     own_prev   = [u for u in prev_units if u.team == team]
     own_curr   = [u for u in curr_units if u.team == team]
-    enemy_curr = [u for u in curr_units if u.team != team]
+    # SHOOT targets index the *state's* enemy list, which is built from the
+    # previous frame's enemies and truncated to MAX_UNITS. Keep the same
+    # ordering and bound here so target labels are never out of the head's range.
+    enemy_prev = [u for u in prev_units if u.team != team][:MAX_UNITS]
 
     orders: list[UnitOrder] = []
 
     for i, prev_u in enumerate(own_prev[:MAX_UNITS]):
-        # Find closest current unit (same team)
+        # Find closest current unit (same team), comparing against the
+        # camera-corrected previous position.
         if not own_curr:
             break
-        dists   = [np.hypot(prev_u.cx - c.cx, prev_u.cy - c.cy) for c in own_curr]
+        px, py  = prev_u.cx + sx, prev_u.cy + sy
+        dists   = [np.hypot(px - c.cx, py - c.cy) for c in own_curr]
         best_j  = int(np.argmin(dists))
         curr_u  = own_curr[best_j]
 
-        dx = curr_u.cx - prev_u.cx
-        dy = curr_u.cy - prev_u.cy
+        dx = curr_u.cx - px
+        dy = curr_u.cy - py
         move_dist = np.hypot(dx, dy)
 
         MOVE_THRESHOLD = 0.005   # ~0.5% of viewport width
@@ -275,10 +325,11 @@ def infer_action(
             waypoints  = [(target_col, target_row)] * MAX_WAYPOINTS
             target_idx = None
         else:
-            # Unit held position — check enemy proximity
-            if enemy_curr:
-                enemy_dists = [np.hypot(curr_u.cx - e.cx, curr_u.cy - e.cy)
-                               for e in enemy_curr]
+            # Unit held position — check enemy proximity (previous frame, so the
+            # index lines up with the state's enemy ordering and stays bounded).
+            if enemy_prev:
+                enemy_dists = [np.hypot(prev_u.cx - e.cx, prev_u.cy - e.cy)
+                               for e in enemy_prev]
                 closest_enemy_j   = int(np.argmin(enemy_dists))
                 closest_enemy_dist= enemy_dists[closest_enemy_j]
                 if closest_enemy_dist < 0.15:
@@ -366,24 +417,36 @@ class GameStateParser:
             vp   = detect_viewport(frame_bgr)
             dets = detect_units(frame_bgr, vp)
 
-            if prev_dets is not None and len(dets) >= 2:
-                # Infer Blue action between prev and curr frame
-                blue_action = infer_action(prev_dets, dets, Team.BLUE)
+            if prev_dets is not None and self._is_gameplay(prev_dets) and self._is_gameplay(dets):
+                sx, sy, resp = estimate_camera_shift(prev_frame_bgr, frame_bgr)
+                # Reject pairs across a camera cut / large pan / zoom: the shift
+                # is either huge or phase-correlation is not confident. These
+                # would produce garbage MOVE labels, so we drop the sample rather
+                # than pollute the training set.
+                reliable = resp >= _MIN_CAM_RESPONSE and abs(sx) < _MAX_CAM_SHIFT and abs(sy) < _MAX_CAM_SHIFT
+                if reliable:
+                    blue_action = infer_action(prev_dets, dets, Team.BLUE, cam_shift=(sx, sy))
 
-                # Build game state tensors
-                state = self._dets_to_game_state(prev_dets, prev_frame_bgr, vp)
-                state_tensors = state.to_tensors()
+                    state = self._dets_to_game_state(prev_dets, prev_frame_bgr, vp)
+                    state_tensors = state.to_tensors()
 
-                n_own = len([d for d in prev_dets if d.team == Team.BLUE])
-                action_tensors = blue_action.to_tensors(n_own)
+                    n_own = len([d for d in prev_dets if d.team == Team.BLUE])
+                    action_tensors = blue_action.to_tensors(n_own)
 
-                self._save_sample(state_tensors, action_tensors, outcome)
-                saved += 1
+                    self._save_sample(state_tensors, action_tensors, outcome)
+                    saved += 1
 
             prev_frame_bgr = frame_bgr
             prev_dets      = dets
 
         return saved
+
+    @staticmethod
+    def _is_gameplay(dets: list[DetectedUnit]) -> bool:
+        """A real planning frame shows both armies; menus/talking-heads don't."""
+        n_blue = sum(1 for d in dets if d.team == Team.BLUE)
+        n_red  = sum(1 for d in dets if d.team == Team.RED)
+        return n_blue >= 2 and n_red >= 2
 
     def _dets_to_game_state(
         self,

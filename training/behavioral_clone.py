@@ -270,6 +270,14 @@ class BehavioralCloningTrainer:
                     out  = self.model(inputs)
                     loss, metrics = compute_bc_loss(out, batch)
 
+                # Skip non-finite batches so one bad step can't poison every
+                # weight into NaN for the rest of training (seen on MPS with the
+                # noisier CV-parsed video data).
+                if not torch.isfinite(loss):
+                    if training:
+                        self.optimizer.zero_grad(set_to_none=True)
+                    continue
+
                 if training:
                     self.optimizer.zero_grad(set_to_none=True)
                     if self.use_amp:
@@ -282,10 +290,16 @@ class BehavioralCloningTrainer:
                         self.scaler.update()
                     else:
                         loss.backward()
-                        nn.utils.clip_grad_norm_(
+                        gnorm = nn.utils.clip_grad_norm_(
                             self.model.parameters(), self.cfg.bc_grad_clip
                         )
-                        self.optimizer.step()
+                        # A finite loss can still yield non-finite grads; stepping
+                        # then turns every weight into NaN. Skip those steps.
+                        if torch.isfinite(gnorm):
+                            self.optimizer.step()
+                        else:
+                            self.optimizer.zero_grad(set_to_none=True)
+                            continue
 
                     if self.writer:
                         for k, v in metrics.items():
