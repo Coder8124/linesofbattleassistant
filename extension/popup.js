@@ -12,7 +12,12 @@ const deepInspectBtn = document.getElementById('deepInspectBtn');
 const gameCtxBtn     = document.getElementById('gameCtxBtn');
 const readGameBtn    = document.getElementById('readGameBtn');
 const liveStateBtn   = document.getElementById('liveStateBtn');
+const recordBtn      = document.getElementById('recordBtn');
+const downloadBtn    = document.getElementById('downloadBtn');
+const clearBtn       = document.getElementById('clearBtn');
 const statusEl   = document.getElementById('status');
+
+let recording = false;
 
 // Check server health on popup open
 fetch(SERVER_HEALTH)
@@ -66,6 +71,24 @@ readGameBtn.addEventListener('click', () => {
 liveStateBtn.addEventListener('click', () => {
   sendToContent({ type: 'READ_LIVE_STATE' });
   statusEl.textContent = 'Reading live state…';
+});
+
+recordBtn.addEventListener('click', () => {
+  recording = !recording;
+  sendToContent({ type: 'SET_RECORDING', recording });
+  recordBtn.textContent = recording ? '⏹ Stop Recording' : '⏺ Record Games';
+  recordBtn.classList.toggle('active', recording);
+  statusEl.textContent = recording ? 'Recording game turns…' : 'Recording stopped';
+});
+
+downloadBtn.addEventListener('click', () => {
+  sendToContent({ type: 'DOWNLOAD_RECORDING' });
+  statusEl.textContent = 'Downloading recorded data…';
+});
+
+clearBtn.addEventListener('click', () => {
+  sendToContent({ type: 'CLEAR_RECORDING' });
+  statusEl.textContent = 'Recording buffer cleared';
 });
 
 function updateUI() {

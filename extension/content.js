@@ -41,6 +41,13 @@ let advisorMode = false;
 let polling     = false;
 let lastTurnId  = -1;
 
+// ── Recording (exact-state training-data capture) ───────────────────────────
+let recording       = false;
+let recordPolling   = false;
+let recordedTurns   = [];   // one live-state snapshot per planning phase
+let lastRecordedTurn= -1;
+const RECORD_KEY    = 'lob_recorded_turns';
+
 // ── Popup message listener ──────────────────────────────────────────────────
 
 chrome.runtime.onMessage.addListener((msg) => {
@@ -69,7 +76,83 @@ chrome.runtime.onMessage.addListener((msg) => {
   if (msg.type === 'READ_LIVE_STATE') {
     readLiveState();
   }
+  if (msg.type === 'SET_RECORDING') {
+    setRecording(!!msg.recording);
+  }
+  if (msg.type === 'DOWNLOAD_RECORDING') {
+    downloadRecording();
+  }
+  if (msg.type === 'CLEAR_RECORDING') {
+    recordedTurns = [];
+    lastRecordedTurn = -1;
+    chrome.storage.local.set({ [RECORD_KEY]: [] });
+    log('🗑 Recording buffer cleared');
+  }
 });
+
+// ── Recording loop ──────────────────────────────────────────────────────────
+// Captures one exact game-state snapshot per planning phase. The Python
+// converter (scripts/convert_recordings.py) turns consecutive snapshots into
+// (state, action) training samples — far cleaner labels than parsing video.
+
+function setRecording(on) {
+  recording = on;
+  if (on) {
+    chrome.storage.local.get([RECORD_KEY], (res) => {
+      recordedTurns = Array.isArray(res[RECORD_KEY]) ? res[RECORD_KEY] : [];
+      log(`⏺ Recording (${recordedTurns.length} turns buffered)`);
+      if (!recordPolling) startRecordLoop();
+    });
+  } else {
+    log(`⏹ Recording stopped (${recordedTurns.length} turns captured)`);
+  }
+}
+
+function startRecordLoop() {
+  recordPolling = true;
+  (async function loop() {
+    while (recording) {
+      await sleep(POLL_MS);
+      try {
+        const live = await getLiveState();
+        if (!live || live.error || !live.turnVisible) continue;
+        if (live.turn === lastRecordedTurn) continue;
+        lastRecordedTurn = live.turn;
+        // Store the full unit list + turn + own-player id; drop display-only fields.
+        recordedTurns.push({
+          turn:     live.turn,
+          myUserId: live.myUserId,
+          mapW:     live.mapW,
+          mapH:     live.mapH,
+          units:    live.units,
+        });
+        chrome.storage.local.set({ [RECORD_KEY]: recordedTurns });
+        log(`⏺ turn ${live.turn} captured (${recordedTurns.length} total)`);
+      } catch (e) {
+        log('Record error: ' + e.message);
+      }
+    }
+    recordPolling = false;
+  })();
+}
+
+function downloadRecording() {
+  chrome.storage.local.get([RECORD_KEY], (res) => {
+    const turns = Array.isArray(res[RECORD_KEY]) ? res[RECORD_KEY] : recordedTurns;
+    if (!turns.length) { log('No recorded turns to download'); return; }
+    const jsonl = turns.map(t => JSON.stringify(t)).join('\n');
+    const blob  = new Blob([jsonl], { type: 'application/x-ndjson' });
+    const url   = URL.createObjectURL(blob);
+    const a     = document.createElement('a');
+    a.href = url;
+    a.download = `lob_recording_${Date.now()}.jsonl`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+    log(`💾 Downloaded ${turns.length} turns. Clear buffer from popup to start fresh.`);
+  });
+}
 
 // ── Polling loop ────────────────────────────────────────────────────────────
 
