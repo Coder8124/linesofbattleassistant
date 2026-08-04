@@ -475,20 +475,20 @@ with check("VP-from-damage scoring makes games resolve (draws are rare)"):
     print(f"  random-vs-random draw_rate={draw_rate:.3f} ({draws}/{len(res.matches)})")
     assert draw_rate < 0.30, f"games still rarely resolve: draw_rate={draw_rate:.3f}"
 
-with check("heuristic:default win-rate vs random is well-defined with a CI"):
-    # NOTE: the heuristic is a WIP non-learned baseline and does NOT yet beat
-    # random — this sim's damage model rewards chaotic point-blank aggression,
-    # and every hand-written policy tried lands ~0.35–0.57 (even the trained
-    # checkpoint only reaches ~0.57, dominated by draws). Making the baseline
-    # genuinely strong is future work (learned BC/PPO play). What this check
-    # guards is that the eval harness produces a valid, side-balanced win rate
-    # with a Wilson CI — not a superiority claim that isn't true today.
+with check("heuristic:default beats random (CI strictly above 0.5)"):
+    # This check used to assert only that the CI was *well-formed*, with a note
+    # that the heuristic couldn't beat random and that the sim "rewards chaotic
+    # point-blank aggression". That was a symptom, not a property: the flank
+    # multiplier's comparison was inverted, so a unit that turned to face the
+    # enemy handed the enemy a 1.8x bonus. Any policy that advanced deliberately
+    # was punished and flailing was rewarded. With the sign fixed the baseline
+    # beats random decisively, so this now asserts superiority.
     from eval.bot_registry import resolve_spec
     from eval.tournament   import run_tournament
     h = resolve_spec("heuristic:default", name="heur")
     r = resolve_spec("random:default",    name="rand")
     res = run_tournament(
-        h, r, n_games=30, seeds=list(range(30)),
+        h, r, n_games=60, seeds=list(range(60)),
         n_per_team=4, max_turns=40, parallel=1,
     )
     wr = res.win_rate["heur"]
@@ -496,6 +496,44 @@ with check("heuristic:default win-rate vs random is well-defined with a CI"):
     print(f"  heur win_rate={wr:.3f}  95% CI=[{lo:.3f}, {hi:.3f}]")
     assert 0.0 <= lo <= wr <= hi <= 1.0, f"invalid win-rate CI: {lo},{wr},{hi}"
     assert abs(sum(res.win_rate.values()) - 1.0) < 1e-6, "win rates must sum to 1"
+    assert lo > 0.5, f"heuristic no longer beats random: CI=[{lo:.3f}, {hi:.3f}]"
+
+with check("simulator: flank bonus fires from the rear, not the front"):
+    # Regression for the inverted comparison in `_flank_multiplier`. A target
+    # facing east (angle=0) must take the bonus from an attacker behind it and
+    # normal damage from one it is looking straight at.
+    from env.game_state import Unit, Team
+    from env.simulator  import LoBSimulator, FLANK_BONUS
+    target = Unit(uid=0, team=Team.RED,  unit_type="line_infantry", x=0.5, y=0.5, angle=0.0)
+    front  = Unit(uid=1, team=Team.BLUE, unit_type="line_infantry", x=0.6, y=0.5)
+    rear   = Unit(uid=2, team=Team.BLUE, unit_type="line_infantry", x=0.4, y=0.5)
+    flank  = Unit(uid=3, team=Team.BLUE, unit_type="line_infantry", x=0.5, y=0.6)
+    m_front = LoBSimulator._flank_multiplier(front, target)
+    m_rear  = LoBSimulator._flank_multiplier(rear,  target)
+    m_flank = LoBSimulator._flank_multiplier(flank, target)
+    print(f"  front={m_front}  rear={m_rear}  flank={m_flank}")
+    assert m_front == 1.0,         f"head-on attack should not get the bonus (got {m_front})"
+    assert m_rear  == FLANK_BONUS, f"rear attack should get the bonus (got {m_rear})"
+    assert m_flank == FLANK_BONUS, f"side attack should get the bonus (got {m_flank})"
+
+with check("simulator: VP is denominated in units, not raw HP"):
+    # `check_terminal` ends the game at |ΔVP| >= 10. When VP counted raw HP,
+    # that fired after ~2 turns of shooting and every match was a coin flip.
+    # One full-HP unit destroyed must be worth exactly 1.0 VP.
+    from config           import MAX_HP
+    from env.action_space import ActionBatch
+    from env.game_state   import GameState, Team, TerrainGrid, Unit
+    from env.simulator    import LoBSimulator
+    victim  = Unit(uid=0, team=Team.RED,  unit_type="militia",      x=0.50, y=0.5, hp=MAX_HP)
+    shooter = Unit(uid=1, team=Team.BLUE, unit_type="line_infantry", x=0.51, y=0.5)
+    st = GameState(turn=0, terrain=TerrainGrid.empty(),
+                   units=[shooter, victim], perspective=Team.BLUE)
+    st = LoBSimulator(max_turns=99).step(st, ActionBatch(orders=[]), ActionBatch(orders=[]))
+    dealt = MAX_HP - st.units[1].hp
+    print(f"  hp dealt={dealt:.2f}  vp_blue={st.vp_blue:.4f}")
+    assert dealt > 0.0, "shooter in range should have dealt damage"
+    assert abs(st.vp_blue - dealt / MAX_HP) < 1e-9, (
+        f"VP must be damage/MAX_HP, got vp={st.vp_blue} for {dealt} HP")
 
 # 10. Legality auditor (eval/legality.py)
 with check("legality: heuristic:default → 100% on all three rates"):
