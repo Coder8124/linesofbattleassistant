@@ -535,6 +535,66 @@ with check("simulator: VP is denominated in units, not raw HP"):
     assert abs(st.vp_blue - dealt / MAX_HP) < 1e-9, (
         f"VP must be damage/MAX_HP, got vp={st.vp_blue} for {dealt} HP")
 
+with check("elo: expected_score / elo_from_win_rate agree on the 200-point gap"):
+    from eval.elo import elo_from_win_rate, expected_score
+    assert abs(expected_score(1200, 1000) - 0.7597) < 1e-3, expected_score(1200, 1000)
+    assert abs(expected_score(1000, 1000) - 0.5)    < 1e-9
+    for wr in (0.55, 0.6, 0.76, 0.9):
+        gap = elo_from_win_rate(wr)
+        assert abs(expected_score(1000 + gap, 1000) - wr) < 1e-9, wr
+
+with check("elo: BT fit recovers known ratings and pins the anchor"):
+    # Simulate a round-robin straight from the Bradley-Terry model with known
+    # ratings, then check the fit inverts it. Guards both the estimator and
+    # the anchoring convention (`random:default` == 1000 exactly).
+    import numpy as _np
+    from eval.elo import ANCHOR_RATING, GameRecord, expected_score, fit_elo
+    truth = {"random:default": 1000.0, "mid": 1250.0, "strong": 1500.0}
+    rng   = _np.random.default_rng(0)
+    names = sorted(truth)
+    recs  = []
+    for i in range(len(names)):
+        for j in range(i + 1, len(names)):
+            a, b = names[i], names[j]
+            p = expected_score(truth[a], truth[b])
+            recs += [GameRecord(a, b, float(rng.random() < p)) for _ in range(500)]
+    tbl = fit_elo(recs, n_bootstrap=0)
+    print("  " + "  ".join(f"{n}={tbl.ratings[n]:.0f}" for n in names))
+    assert tbl.ratings["random:default"] == ANCHOR_RATING, "anchor must be exact"
+    for n in names:
+        err = abs(tbl.ratings[n] - truth[n])
+        assert err < 60, f"{n}: fitted {tbl.ratings[n]:.0f}, true {truth[n]:.0f}"
+
+with check("elo: step size is scale-free (40-game ladder is not flattened)"):
+    # Plain gradient ascent has a step proportional to the sample size, so a
+    # short ladder stops early with ratings squashed toward the anchor. The
+    # diagonal-Newton step must reach the same answer from 40 games as from
+    # 4000 (noisier, but not systematically flatter).
+    import numpy as _np
+    from eval.elo import GameRecord, fit_elo
+    def _spread(n_games):
+        recs = ([GameRecord("random:default", "strong", 0.0)] * int(n_games * 0.8)
+                + [GameRecord("random:default", "strong", 1.0)] * int(n_games * 0.2))
+        t = fit_elo(recs, n_bootstrap=0)
+        return t.ratings["strong"] - t.ratings["random:default"]
+    small, large = _spread(40), _spread(4000)
+    print(f"  gap from 40 games={small:.0f}  from 4000 games={large:.0f}")
+    assert abs(small - large) < 15, f"fit is sample-size dependent: {small} vs {large}"
+
+with check("elo: timeouts are dropped, not scored as draws"):
+    from eval.elo       import records_from_matches
+    from eval.tournament import MatchResult
+    from env.game_state  import Team
+    ms = [
+        MatchResult("a", "b", Team.BLUE, 3.0, 1.0, 40, 0, "default", 0.1),
+        MatchResult("a", "b", None,      0.0, 0.0,  0, 1, "default", 0.1, timed_out=True),
+        MatchResult("a", "b", None,      2.0, 2.0, 40, 2, "default", 0.1),
+    ]
+    recs = records_from_matches(ms)
+    assert len(recs) == 2, f"timeout should be dropped, got {len(recs)} records"
+    assert [r.score_a for r in recs] == [1.0, 0.5]
+
+
 # 10. Legality auditor (eval/legality.py)
 with check("legality: heuristic:default → 100% on all three rates"):
     from eval.bot_registry import resolve_spec
