@@ -224,15 +224,10 @@ class LoBSimulator:
                     hp_deltas[enemy.uid]  -= dmg
                     org_deltas[enemy.uid] -= dmg * BASE_ORG_DMG_RATIO
 
-        # Apply deltas. Victory points accrue from damage inflicted, scaled so
-        # that 1.0 VP == one full-HP unit's worth of damage. Without any VP
-        # credit the fields stay 0.0 forever and every game that doesn't end in
-        # total annihilation is a draw (random-vs-random is ~98% draws). But
-        # crediting *raw HP* made `check_terminal`'s ±10 VP cap fire after ~2
-        # turns of shooting, so every match was a 5-turn coin flip. At unit
-        # scale the cap means "ten units ahead", which 6v6 never reaches — games
-        # run to `max_turns` and are decided on cumulative damage, and skill has
-        # room to show up.
+        # Apply deltas. Victory points accrue from damage inflicted: each point
+        # of HP a unit loses is credited to the enemy team. Without this the VP
+        # fields stay 0.0 forever and every game that doesn't end in total
+        # annihilation is a draw (random-vs-random is ~98% draws).
         for unit in ns.units:
             if not unit.is_alive:
                 continue
@@ -242,9 +237,9 @@ class LoBSimulator:
             damage = hp_before - unit.hp
             if damage > 0.0:
                 if unit.team == Team.RED:
-                    ns.vp_blue += damage / MAX_HP
+                    ns.vp_blue += damage
                 else:
-                    ns.vp_red += damage / MAX_HP
+                    ns.vp_red += damage
             if unit.hp <= 0.0:
                 unit.is_alive = False
                 continue
@@ -391,19 +386,12 @@ class LoBSimulator:
 
     @staticmethod
     def _flank_multiplier(attacker: Unit, target: Unit) -> float:
-        """Apply flanking bonus if attacker is to the side/rear of target.
-
-        `attack_angle` is the bearing from the target to the attacker, so
-        `facing_diff == 0` means the target is looking straight at the
-        attacker — the *worst* case for a flank bonus. The comparison is
-        therefore `> 60`, matching the module docstring ("flanking damage
-        bonus is applied when angle difference > 60°").
-        """
+        """Apply flanking bonus if attacker is to the side/rear of target."""
         attack_angle = math.degrees(
             math.atan2(attacker.y - target.y, attacker.x - target.x)
         ) % 360
         facing_diff = abs((target.angle - attack_angle + 180) % 360 - 180)
-        return FLANK_BONUS if facing_diff > 60 else 1.0
+        return FLANK_BONUS if facing_diff < 60 else 1.0
 
     # ------------------------------------------------------------------ #
     # Organisation regeneration
