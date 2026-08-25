@@ -28,9 +28,9 @@ from env.game_state import GameState, Team, Unit, UnitClass
 from bots.greedy_bot import Candidate, GreedyBot
 from bots.legality import FALLBACK, FIRE_AND_ADVANCE, MOVE, SEEK, SHOOT
 from bots.tactics import (
-    speed_norm,
-    allies_within, centroid, expected_ranged_damage, flank_multiplier,
-    incoming_damage, is_safe, nearest, range_norm, turns_to_live, unit_value,
+    allies_within, centroid, expected_ranged_damage, is_flanking,
+    incoming_damage, is_safe, nearest, range_norm, speed_norm, turns_to_live,
+    unit_value,
 )
 
 VARIANTS_PATH = Path(__file__).with_name("variants.yaml")
@@ -96,6 +96,10 @@ class CoordinatedBot(GreedyBot):
         self.w_flank          = cfg.get("flank",         4.0)
 
         # Behavioural knobs.
+        # `coord_scale` sets how loudly the seven rules speak relative to the
+        # greedy damage score. At 0.0 this bot *is* GreedyBot, which makes it
+        # the control case when tuning.
+        self.coord_scale      = cfg.get("coord_scale", 1.0)
         self.aggression       = cfg.get("aggression", 1.0)
         self.retreat_horizon  = cfg.get("retreat_horizon", 2.0)
         self.support_radius   = cfg.get("support_radius", 0.12)
@@ -170,7 +174,10 @@ class CoordinatedBot(GreedyBot):
         if plan.focus is not None:
             f = plan.focus
             d = ghost.distance_to(f)
-            if expected_ranged_damage(ghost, f) > 0.0:
+            # Score the order we are actually considering. Using the default
+            # SHOOT here rewarded *walking* into range of the focus target,
+            # which under v2 rules fires nothing at all.
+            if expected_ranged_damage(ghost, f, cand.order.order_type) > 0.0:
                 bonus += self.w_concentration
             else:
                 # Closing on the focus target is worth something even out of
@@ -225,7 +232,7 @@ class CoordinatedBot(GreedyBot):
         if unit.unit_class == UnitClass.CAVALRY:
             target = plan.focus or nearest(ghost, enemies)
             if target is not None:
-                if flank_multiplier(ghost, target) > 1.0:
+                if is_flanking(ghost, target):
                     bonus += self.w_cavalry * CAV_FLANK_BONUS
                 elif target.org_norm > 0.7 and ghost.distance_to(target) < 0.06:
                     # Frontal charge into a formed unit is the classic blunder.
@@ -239,7 +246,7 @@ class CoordinatedBot(GreedyBot):
         # ── Rule 7 · Flanks ────────────────────────────────────────────── #
         bonus -= self.w_flank * self._flank_exposure(ghost, allies, enemies)
 
-        return base + bonus + self._aggression_term(cand, ghost, enemies)
+        return base + self.coord_scale * bonus + self._aggression_term(cand, ghost, enemies)
 
     # ------------------------------------------------------------------ #
     # Helpers
@@ -278,6 +285,6 @@ class CoordinatedBot(GreedyBot):
                    or e.distance_to(ghost) < 0.08]
         if not threats:
             return 0.0
-        flanking = sum(1 for e in threats if flank_multiplier(e, ghost) > 1.0)
+        flanking = sum(1 for e in threats if is_flanking(e, ghost))
         cover = allies_within(ghost, allies, 0.12)
         return (flanking / len(threats)) / (1.0 + cover)

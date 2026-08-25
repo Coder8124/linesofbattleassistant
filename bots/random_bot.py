@@ -28,12 +28,20 @@ class RandomBot(BaseBot):
             return self.hold_order(unit)
 
         order_type = int(self.rng.choice(legal))
+        # Walk or run is a coin flip too — running is a real decision under v2
+        # (double speed and stamina, and it is what enables charge mechanics).
+        run = bool(self.rng.integers(0, 2)) and order_type in (MOVE, SEEK)
 
         if order_type in (MOVE, FIRE_AND_ADVANCE, FALLBACK):
-            return self.cell_order(unit, order_type, self._random_cell())
+            order = self.cell_order(unit, order_type, self._random_cell())
+            order.run = run
+            return order
 
         # SEEK / SHOOT — target_idx indexes the enemy list.
-        return self.target_order(unit, order_type, int(self.rng.integers(0, len(enemies))))
+        order = self.target_order(unit, order_type,
+                                  int(self.rng.integers(0, len(enemies))))
+        order.run = run
+        return order
 
     def _random_cell(self) -> tuple[int, int]:
         return (

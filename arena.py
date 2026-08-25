@@ -25,10 +25,23 @@ from pathlib import Path
 from config import MAX_HP
 from env.game_state import GameState, Team, Unit
 from env.simulator import LoBSimulator
+from env.simulator_v2 import LoBSimulatorV2
 
 from bots.base import BaseBot
 from bots.evaluator import HeuristicEvaluator
 from bots.registry import available_specs, make_bot
+
+
+# Which rules the arena runs under. v2 is the guide-accurate simulator where
+# orders gate behaviour; v1 is kept so `potency.py` can compare the two.
+SIMULATORS = {"v1": LoBSimulator, "v2": LoBSimulatorV2}
+DEFAULT_SIM = "v2"
+
+
+def make_sim(sim: str, max_turns: int):
+    if sim not in SIMULATORS:
+        raise KeyError(f"unknown simulator {sim!r}; have: {', '.join(SIMULATORS)}")
+    return SIMULATORS[sim](max_turns=max_turns)
 
 
 # ---------------------------------------------------------------------------
@@ -119,14 +132,15 @@ def play_match(
     max_turns: int = 100,
     state: GameState | None = None,
     record_path: Path | None = None,
+    sim: str = DEFAULT_SIM,
 ) -> MatchResult:
     """Play one game to termination and return its metrics.
 
     `state` overrides the random start, which is how the scenario suite
     reuses this runner.
     """
-    sim = LoBSimulator(max_turns=max_turns)
-    st = state.clone() if state is not None else sim.random_initial_state(
+    engine = make_sim(sim, max_turns)
+    st = state.clone() if state is not None else engine.random_initial_state(
         n_per_team=n_per_team, map_seed=seed
     )
 
@@ -151,7 +165,8 @@ def play_match(
         red_action = red.act(st)
         st.perspective = Team.BLUE
 
-        st = sim.step(st, blue_action, red_action)
+        st = (engine.step(st, blue_action, red_action, seed=seed)
+              if sim == "v2" else engine.step(st, blue_action, red_action))
 
     if record_path is not None:
         frames.append(_snapshot(st))
@@ -214,6 +229,7 @@ def run_series(
     n_per_team: int = 6,
     max_turns: int = 100,
     base_seed: int = 0,
+    sim: str = DEFAULT_SIM,
 ) -> SeriesResult:
     """Play `games` matches, swapping sides every other game.
 
@@ -231,7 +247,8 @@ def run_series(
         bot_b = make_bot(spec_b, seed=seed + 500)
 
         blue, red = (bot_a, bot_b) if a_is_blue else (bot_b, bot_a)
-        m = play_match(blue, red, seed=seed, n_per_team=n_per_team, max_turns=max_turns)
+        m = play_match(blue, red, seed=seed, n_per_team=n_per_team,
+                       max_turns=max_turns, sim=sim)
 
         if m.winner is None:
             res.draws += 1
@@ -273,6 +290,7 @@ def run_ladder(
     n_per_team: int = 6,
     max_turns: int = 100,
     out_path: Path | None = None,
+    sim: str = DEFAULT_SIM,
 ) -> dict:
     """Round-robin every spec against every other; report a win-rate table."""
     results: list[SeriesResult] = []
@@ -281,7 +299,8 @@ def run_ladder(
     for i, a in enumerate(specs):
         for b in specs[i + 1:]:
             t0 = time.time()
-            r = run_series(a, b, games=games, n_per_team=n_per_team, max_turns=max_turns)
+            r = run_series(a, b, games=games, n_per_team=n_per_team,
+                           max_turns=max_turns, sim=sim)
             results.append(r)
             scores[a].append(r.a_winrate)
             scores[b].append(1.0 - r.a_winrate)
@@ -300,6 +319,7 @@ def run_ladder(
     print("═" * 62)
 
     payload = {
+        "simulator": sim,
         "games_per_pair": games,
         "n_per_team": n_per_team,
         "max_turns": max_turns,
@@ -317,10 +337,10 @@ def run_ladder(
 # CLI
 # ---------------------------------------------------------------------------
 
-def _explain(spec: str, seed: int, n_per_team: int) -> None:
+def _explain(spec: str, seed: int, n_per_team: int, sim: str = DEFAULT_SIM) -> None:
     """Print the evaluator breakdown for one bot on a fresh board."""
-    sim = LoBSimulator()
-    st = sim.random_initial_state(n_per_team=n_per_team, map_seed=seed)
+    engine = make_sim(sim, 100)
+    st = engine.random_initial_state(n_per_team=n_per_team, map_seed=seed)
     bot = make_bot(spec, seed=seed)
     bot.reset(Team.BLUE, seed)
 
@@ -350,14 +370,16 @@ def main() -> None:
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--specs", nargs="*", default=None, help="override ladder entrants")
     p.add_argument("--out", type=Path, default=None, help="write JSON results here")
+    p.add_argument("--sim", choices=sorted(SIMULATORS), default=DEFAULT_SIM,
+                   help="v2 = guide-accurate rules (default), v1 = legacy")
     args = p.parse_args()
 
     if args.explain:
-        _explain(args.explain, args.seed, args.units)
+        _explain(args.explain, args.seed, args.units, sim=args.sim)
     elif args.match:
         r = run_series(args.match[0], args.match[1], games=args.games,
                        n_per_team=args.units, max_turns=args.max_turns,
-                       base_seed=args.seed)
+                       base_seed=args.seed, sim=args.sim)
         print(r.summary())
         print(f"  casualties  {r.bot_a}: {r.a_casualties:.2f}   "
               f"{r.bot_b}: {r.b_casualties:.2f}")
@@ -369,7 +391,7 @@ def main() -> None:
     else:
         specs = args.specs or available_specs()
         run_ladder(specs, games=args.games, n_per_team=args.units,
-                   max_turns=args.max_turns, out_path=args.out)
+                   max_turns=args.max_turns, out_path=args.out, sim=args.sim)
 
 
 if __name__ == "__main__":

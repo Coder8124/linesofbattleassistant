@@ -21,7 +21,8 @@ import numpy as np
 
 from config import GRID_H, GRID_W, TERRAIN_CHANNELS
 from env.game_state import GameState, TerrainGrid, Team, Unit
-from env.simulator import BASE_STATS, LoBSimulator
+from env.rules import UNIT_STATS, stats_for
+from env.simulator_v2 import LoBSimulatorV2
 
 
 # ---------------------------------------------------------------------------
@@ -31,11 +32,11 @@ from env.simulator import BASE_STATS, LoBSimulator
 def unit(utype: str, x: float, y: float, angle: float = 0.0,
          hp: float | None = None, org: float | None = None) -> Unit:
     """A full-strength unit of `utype` at normalised (x, y)."""
-    stats = BASE_STATS[utype]
+    st = stats_for(utype)
     return Unit(
         uid=-1, team=Team.BLUE, unit_type=utype, x=x, y=y, angle=angle,
-        hp=float(stats["hp"] if hp is None else hp),
-        org=float(stats["org"] if org is None else org),
+        hp=float(st.hp if hp is None else hp),
+        org=float(st.org if org is None else org),
     )
 
 
@@ -73,7 +74,7 @@ def assemble(blue: list[Unit], red: list[Unit],
         u.angle = u.angle or 0.0
     for u in red:
         u.angle = u.angle if u.angle else 180.0
-    return LoBSimulator().initial_state(blue, red, terrain or TerrainGrid.empty())
+    return LoBSimulatorV2().initial_state(blue, red, terrain or TerrainGrid.empty())
 
 
 # ---------------------------------------------------------------------------

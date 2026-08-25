@@ -40,6 +40,12 @@ class UnitOrder:
     # For target-based orders (seek, shoot)
     target_idx:  Optional[int] = None        # index into enemy unit list
 
+    # Walk or run. In the game this is a modifier on any movement order rather
+    # than an order of its own: running doubles speed and stamina cost, enables
+    # charge mechanics, and flips charge resistance (infantry lose it, cavalry
+    # gain it). Ignored by the legacy simulator.
+    run: bool = False
+
     def is_position_order(self) -> bool:
         from config import ORDER_TYPES
         return ORDER_TYPES[self.order_type] in POSITION_ORDERS

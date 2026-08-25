@@ -17,6 +17,8 @@
 #   flank           – penalty for exposed flanks
 #
 # Behavioural knobs:
+#   coord_scale     – how loudly the seven rules speak vs the greedy damage
+#                     score; 0.0 makes the bot behave exactly like GreedyBot
 #   aggression      – >1 rewards closing, <1 rewards standing off
 #   retreat_horizon – turns-to-live below which a gun is "threatened"
 #   support_radius  – normalised map distance counting as "nearby"
@@ -24,7 +26,8 @@
 default:
   damage_dealt:     1.0
   damage_received:  1.1
-  objective:        6.0
+  objective:        8.0
+  coord_scale:      0.75
   terrain:          3.0
   exposure:         2.0
   concentration:    8.0
@@ -41,7 +44,8 @@ default:
 aggressive:
   damage_dealt:     1.6
   damage_received:  0.6
-  objective:        6.0
+  objective:        7.0
+  coord_scale:      0.6
   terrain:          1.0
   exposure:         0.8
   concentration:   12.0
@@ -58,7 +62,8 @@ aggressive:
 defensive:
   damage_dealt:     0.8
   damage_received:  1.8
-  objective:        7.0
+  objective:        10.0
+  coord_scale:      1.0
   terrain:          6.0
   exposure:         4.0
   concentration:    5.0
@@ -75,7 +80,8 @@ defensive:
 artillery_focused:
   damage_dealt:     1.2
   damage_received:  1.2
-  objective:        5.0
+  objective:        8.0
+  coord_scale:      0.9
   terrain:          4.0
   exposure:         3.0
   concentration:   10.0
@@ -92,7 +98,8 @@ artillery_focused:
 cavalry_focused:
   damage_dealt:     1.4
   damage_received:  0.9
-  objective:        5.0
+  objective:        7.0
+  coord_scale:      0.7
   terrain:          1.5
   exposure:         1.5
   concentration:    9.0
@@ -109,7 +116,8 @@ cavalry_focused:
 objective_focused:
   damage_dealt:     0.9
   damage_received:  1.2
-  objective:       14.0
+  objective:       18.0
+  coord_scale:     1.0
   terrain:          4.0
   exposure:         2.5
   concentration:    6.0
@@ -126,7 +134,8 @@ objective_focused:
 conservative:
   damage_dealt:     0.7
   damage_received:  2.0
-  objective:        5.0
+  objective:        8.0
+  coord_scale:      1.0
   terrain:          5.0
   exposure:         5.0
   concentration:    4.0

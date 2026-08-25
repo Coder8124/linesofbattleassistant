@@ -100,6 +100,20 @@ class Unit:
     # Current order (optional; filled in during replay parsing)
     current_order: Optional[OrderType] = None
 
+    # ── v2 state (unused by the legacy simulator) ────────────────────── #
+    # Stamina is the guide's third core stat: it gates run speed and combat
+    # power. `status` refines `is_routing` into the guide's four-state morale
+    # machine (active → routing → shattered, or routing → recovering → active);
+    # `is_routing` is kept in sync so legacy code and the bots still work.
+    stamina:     float = 100.0
+    max_stamina: float = 100.0
+    ammo:        float = 0.0
+    status:      int   = 0        # env.rules.Status
+    is_running:  bool  = False
+    run_windup:  int   = 0        # turns remaining before a run takes effect
+    rout_timer:  int   = 0        # turns left projecting the 4x rout aura
+    is_stacked:  bool  = False    # overlapping a friendly this turn
+
     # ------------------------------------------------------------------ #
     # Convenience properties
     # ------------------------------------------------------------------ #
@@ -155,7 +169,8 @@ class Unit:
           [20..22] unit_class one-hot (3)
           [23..27] current_order one-hot (NUM_ORDERS = 5 + "none")
           [28..31] charge_resistance, hp_norm², org_norm², uid_norm
-          [32..63] padding zeros
+          [32..39] v2 state: stamina, ammo, status one-hot, running, stacked
+          [40..63] padding zeros
         """
         vec = np.zeros(64, dtype=np.float32)
         vec[0] = self.x
@@ -187,6 +202,15 @@ class Unit:
         vec[29] = self.hp_norm ** 2
         vec[30] = self.org_norm ** 2
         vec[31] = self.uid / MAX_UNITS  # soft positional hint
+
+        # v2 state. Zero for states produced by the legacy simulator, which
+        # keeps the encoding backward compatible.
+        vec[32] = self.stamina / max(self.max_stamina, 1e-6)
+        vec[33] = min(self.ammo / 9.0, 1.0)
+        if 0 <= self.status < 4:
+            vec[34 + self.status] = 1.0
+        vec[38] = float(self.is_running)
+        vec[39] = float(self.is_stacked)
 
         return vec
 
