@@ -10,4 +10,3 @@ Challenges:
 
 LOB is much more difficult from chess, from simulataneous turns to fog of war, different unit tactics and everything in between. 
 As such, building this project was a timeconsuming and challenging endeavour, and required lots of concentration from my end.
-67user41 
